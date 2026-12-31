@@ -467,6 +467,32 @@ fn nav<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, width: f32, height
     let groups = opencode_ui::scroller::scroller("settings-nav-groups")
         .build::<H>(p, col().w_full().shrink().min_h(0.0).scroll_fade(rune::ScrollFade::feather(24.0)).scroll_margin(24.0), list);
     nav.child(col().key("settings-nav-room").w_full().max_h(room).child(groups))
+        .child(patch_notes_button::<H>(p))
+}
+
+const PATCH_NOTES_SUMMARY: &str = "• 서버 자동 종료 시간을 고르는 버튼 추가\n• 설정 하단 패치노트 토스트 버튼 추가";
+
+fn patch_notes_button<H: SettingsHost + 'static>(p: &Pal) -> El {
+    row()
+        .key("settings-patch-notes-btn")
+        .role("button")
+        .label("패치노트")
+        .w_full()
+        .h(28.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .radius(6.0)
+        .fill(p.layer1)
+        .box_shadow(Pal::ring_in(p.border_muted))
+        .hover(p.layer3)
+        .hover_group()
+        .hover_motion(NAV_FADE, NAV_FADE)
+        .on_press(move |s: &mut H, tx: &mut Tx| {
+            tx.instant();
+            s.toast_say("패치노트".into(), PATCH_NOTES_SUMMARY.into());
+        })
+        .child(text("패치노트").font(TAB).color(p.muted).group_color(p.text).truncate())
 }
 
 fn press_nav_item(host: &mut dyn SettingsHost, to: &Page, tx: &mut Tx) {
