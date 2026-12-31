@@ -6,6 +6,26 @@
 // 5. Frame-0 `oc-2` theme/skeleton sync, Tier-0 prefetches (`window.opencodeStarted`), streaming Wasm + warming,
 //    quiet SW registration + one-shot `LinkError` self-heal, and `runepanic` recovery.
 
+// OcApp: stores the server auto-stop time (minutes, 0 = never) that Settings > Servers reads and writes.
+// A host app that already provides window.OcApp keeps its own.
+window.OcApp = window.OcApp || (() => {
+  const KEY = 'oc-app.server-timer';
+  let memory = 10;
+  return {
+    get() {
+      try {
+        const saved = localStorage.getItem(KEY);
+        if (saved !== null) return Number(saved);
+      } catch {}
+      return memory;
+    },
+    set(minutes) {
+      memory = minutes;
+      try { localStorage.setItem(KEY, String(minutes)); } catch {}
+    },
+  };
+})();
+
 /* bounded-response-reader */
 const readBoundedBody = typeof boundedBody === 'function' ? boundedBody : async function (response, url, maxBytes) {
   if (response.type === 'opaqueredirect') {

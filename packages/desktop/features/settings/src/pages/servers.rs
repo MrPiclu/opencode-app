@@ -319,7 +319,22 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
             servers_multi_card(s, p, server, ready, connection_row(s, p, server, ready))
         }).collect()
     };
+    let mut sections: Vec<El> = sections;
+    sections.push(patch_notes_section(p));
     servers_page_frame(s, p, single, add, sections)
+}
+
+const PATCH_NOTES: &[&str] = &[
+    "서버 자동 종료 시간을 고르는 버튼 추가",
+    "설정 > 서버 화면에 패치노트 추가",
+];
+
+fn patch_notes_section(p: &Pal) -> El {
+    let lines = PATCH_NOTES.iter().enumerate().fold(
+        col().key("settings-patch-notes-list").w_full().p(20.0).gap(8.0).radius(8.0).fill(p.layer1).box_shadow(Pal::ring_in(p.border_muted)),
+        |list, (at, note)| list.child(text(format!("• {note}")).font(META).color(p.muted).key(format!("settings-patch-note-{at}"))),
+    );
+    super::section(p, "settings-patch-notes", Some("패치노트"), lines)
 }
 
 /// Terminal shell row for the currently selected reachable server, rendered on Settings › Terminal.
