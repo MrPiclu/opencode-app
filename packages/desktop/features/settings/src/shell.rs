@@ -470,7 +470,7 @@ fn nav<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, width: f32, height
         .child(patch_notes_button::<H>(p))
 }
 
-const PATCH_NOTES_SUMMARY: &str = "• 서버 자동 종료 시간을 고르는 버튼 추가\n• 설정 하단 패치노트 토스트 버튼 추가";
+const PATCH_NOTES_SUMMARY: &str = "12-31 15:47 · 패치노트에 커밋 시각 기록 추가\n12-31 15:27 · 모양 > Theme and fonts 배경화면 선택/초기화 추가\n12-31 15:02 · 설정 하단 패치노트 토스트 버튼 이동\n12-31 14:12 · 브라우저용 OcApp 타이머 저장 폴백 추가\n12-31 12:13 · 서버 자동 종료 타이머 버튼 및 홈 패치노트 추가";
 
 fn patch_notes_button<H: SettingsHost + 'static>(p: &Pal) -> El {
     row()
