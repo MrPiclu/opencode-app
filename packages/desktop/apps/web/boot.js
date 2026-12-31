@@ -26,6 +26,64 @@ window.OcApp = window.OcApp || (() => {
   };
 })();
 
+// OcWallpaper: picks, persists, and renders a subtle non-blocking wallpaper layer over the WebGPU canvas.
+window.OcWallpaper = window.OcWallpaper || (() => {
+  const KEY = 'oc-app.wallpaper';
+  const LAYER_ID = 'oc-wallpaper-layer';
+  function ensureLayer() {
+    let el = document.getElementById(LAYER_ID);
+    if (!el && document.body) {
+      el = document.createElement('div');
+      el.id = LAYER_ID;
+      el.style.cssText = 'position:fixed;inset:0;pointer-events:none;background-size:cover;background-position:center;z-index:2147483640;opacity:0.18;';
+      document.body.appendChild(el);
+    }
+    return el;
+  }
+  function apply(dataUrl) {
+    const el = ensureLayer();
+    if (!el) return;
+    if (dataUrl) {
+      el.style.backgroundImage = 'url("' + dataUrl + '")';
+      el.style.display = 'block';
+    } else {
+      el.style.backgroundImage = 'none';
+      el.style.display = 'none';
+    }
+  }
+  function restore() {
+    try { apply(localStorage.getItem(KEY) || ''); } catch {}
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', restore, { once: true });
+  } else {
+    restore();
+  }
+  return {
+    pick() {
+      const inp = document.createElement('input');
+      inp.type = 'file';
+      inp.accept = 'image/*';
+      inp.onchange = () => {
+        const file = inp.files && inp.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          const url = String(reader.result || '');
+          try { localStorage.setItem(KEY, url); } catch {}
+          apply(url);
+        };
+        reader.readAsDataURL(file);
+      };
+      inp.click();
+    },
+    clear() {
+      try { localStorage.removeItem(KEY); } catch {}
+      apply('');
+    },
+  };
+})();
+
 /* bounded-response-reader */
 const readBoundedBody = typeof boundedBody === 'function' ? boundedBody : async function (response, url, maxBytes) {
   if (response.type === 'opaqueredirect') {

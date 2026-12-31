@@ -10,7 +10,7 @@ use opencode_ui::popup::PopupHost;
 use opencode_ui::terminal_font::{
     ResolveMode, TERMINAL_FALLBACK, is_live_resolvable, resolve_custom,
 };
-use rune::{ColorSpan, El, Family, Link, LinkPaint, TextEdit, TextStyle, Tx, col, el, text};
+use rune::{ColorSpan, El, Family, Link, LinkPaint, TextEdit, TextStyle, Tx, col, el, row, text};
 
 use super::{BODY, header, page_with, select, select_some, text_field, text_field_with_commit};
 use crate::host::SettingsHost;
@@ -333,6 +333,7 @@ trait AppearanceOps {
     fn select_some_row(&self, p: &Pal, args: SelectArgs<'_, (String, String, bool)>) -> El;
     fn renderer_about_el(&self, p: &Pal) -> El;
     fn nav_mode_rows(&self, p: &Pal) -> Vec<(&'static str, El)>;
+    fn wallpaper_row(&self, p: &Pal) -> El;
 }
 
 impl<H: SettingsHost + PopupHost + 'static> AppearanceOps for H {
@@ -369,6 +370,10 @@ impl<H: SettingsHost + PopupHost + 'static> AppearanceOps for H {
 
     fn nav_mode_rows(&self, p: &Pal) -> Vec<(&'static str, El)> {
         super::sidebar_nav::rows(self, p)
+    }
+
+    fn wallpaper_row(&self, p: &Pal) -> El {
+        wallpaper_controls::<Self>(p)
     }
 }
 
@@ -427,6 +432,16 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
                 theme_about,
                 ops.theme_trigger(p, current_theme, current_theme_name),
                 true,
+            ),
+        ),
+        (
+            "settings-wallpaper",
+            setting(
+                p,
+                "settings-wallpaper",
+                "배경화면",
+                "앱 전체 배경 이미지를 선택하거나 초기화합니다.",
+                ops.wallpaper_row(p),
             ),
         ),
         (
@@ -548,6 +563,55 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
         .child(super::section(p, "settings-appearance-a11y", Some(t!("rune.settings.appearance.section.accessibility")), list(p, "appearance-a11y-list", super::rows(s, p, 20.0, a11y_rows))))
         .child(super::section(p, "settings-appearance-rendering", Some(t!("rune.settings.appearance.section.rendering")), list(p, "appearance-rendering-list", super::rows(s, p, 20.0, render_rows))));
     page_with(p, "settings-appearance-page", header(p, t!("settings.general.section.appearance"), t!("settings.appearance.description")), body, true)
+}
+
+fn oc_wallpaper_call(method: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsValue;
+        let win = js_sys::global();
+        if let Ok(obj) = js_sys::Reflect::get(&win, &JsValue::from_str("OcWallpaper")) {
+            if obj.is_object() {
+                if let Ok(f) = js_sys::Reflect::get(&obj, &JsValue::from_str(method)) {
+                    if let Ok(func) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(f) {
+                        let _ = func.call0(&obj);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = method;
+    }
+}
+
+fn wallpaper_controls<H: SettingsHost + 'static>(p: &Pal) -> El {
+    let btn_style = |key: &'static str, label: &'static str, method: &'static str| {
+        row()
+            .key(key)
+            .role("button")
+            .label(label)
+            .h(28.0)
+            .px(12.0)
+            .center_y()
+            .radius(6.0)
+            .fill(p.layer2)
+            .box_shadow(Pal::ring_in(p.border_muted))
+            .hover(p.layer3)
+            .hover_group()
+            .on_press(move |_s: &mut H, tx: &mut Tx| {
+                tx.instant();
+                oc_wallpaper_call(method);
+            })
+            .child(text(label).font(BODY).color(p.text))
+    };
+    row()
+        .key("settings-wallpaper-controls")
+        .gap(8.0)
+        .center_y()
+        .child(btn_style("settings-wallpaper-pick", "선택", "pick"))
+        .child(btn_style("settings-wallpaper-clear", "초기화", "clear"))
 }
 
 /// Text rendering's description, and what the choice falls back to here when it does.
