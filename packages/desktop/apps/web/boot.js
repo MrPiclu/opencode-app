@@ -28,58 +28,293 @@ window.OcApp = window.OcApp || (() => {
 
 // OcWallpaper: picks, persists, and renders a subtle non-blocking wallpaper layer over the WebGPU canvas.
 window.OcWallpaper = window.OcWallpaper || (() => {
-  const KEY = 'oc-app.wallpaper';
+  const K_LIST = 'oc-app.wallpapers.v1';
+  const K_CUR = 'oc-app.wallpaper.cur';
+  const K_ALPHA = 'oc-app.wallpaper.alpha';
   const LAYER_ID = 'oc-wallpaper-layer';
+  const PANEL_ID = 'oc-wallpaper-panel';
+
+  function loadList() {
+    try {
+      const a = JSON.parse(localStorage.getItem(K_LIST) || '[]');
+      return Array.isArray(a) ? a : [];
+    } catch { return []; }
+  }
+  function saveList(list) {
+    try { localStorage.setItem(K_LIST, JSON.stringify(list)); } catch {}
+  }
+  function getCur() {
+    try { return localStorage.getItem(K_CUR) || ''; } catch { return ''; }
+  }
+  function setCur(id) {
+    try { id ? localStorage.setItem(K_CUR, id) : localStorage.removeItem(K_CUR); } catch {}
+  }
+  function getAlpha() {
+    try {
+      const v = Number(localStorage.getItem(K_ALPHA));
+      return Number.isFinite(v) && v >= 0.05 && v <= 0.6 ? v : 0.18;
+    } catch { return 0.18; }
+  }
+  function setAlpha(v) {
+    try { localStorage.setItem(K_ALPHA, String(v)); } catch {}
+  }
+
   function ensureLayer() {
     let el = document.getElementById(LAYER_ID);
     if (!el && document.body) {
       el = document.createElement('div');
       el.id = LAYER_ID;
-      el.style.cssText = 'position:fixed;inset:0;pointer-events:none;background-size:cover;background-position:center;z-index:2147483640;opacity:0.18;';
+      el.style.cssText = 'position:fixed;inset:0;pointer-events:none;background-size:cover;background-position:center;z-index:2147483640;opacity:0.18;transform:translateZ(0);will-change:opacity;';
       document.body.appendChild(el);
     }
     return el;
   }
-  function apply(dataUrl) {
+
+  function apply() {
     const el = ensureLayer();
     if (!el) return;
-    if (dataUrl) {
-      el.style.backgroundImage = 'url("' + dataUrl + '")';
+    const list = loadList();
+    const curId = getCur();
+    const item = list.find(x => x.id === curId);
+    if (item && item.url) {
+      el.style.backgroundImage = 'url("' + item.url + '")';
+      el.style.opacity = String(getAlpha());
       el.style.display = 'block';
     } else {
       el.style.backgroundImage = 'none';
       el.style.display = 'none';
     }
   }
-  function restore() {
-    try { apply(localStorage.getItem(KEY) || ''); } catch {}
+
+  function resizeFile(file) {
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const max = 1280;
+          let w = img.naturalWidth || img.width;
+          let h = img.naturalHeight || img.height;
+          if (w > max || h > max) {
+            const s = max / Math.max(w, h);
+            w = Math.round(w * s);
+            h = Math.round(h * s);
+          }
+          const c = document.createElement('canvas');
+          c.width = w;
+          c.height = h;
+          const ctx = c.getContext('2d');
+          ctx.drawImage(img, 0, 0, w, h);
+          try { resolve(c.toDataURL('image/jpeg', 0.82)); }
+          catch { resolve(String(reader.result || '')); }
+        };
+        img.onerror = () => resolve(String(reader.result || ''));
+        img.src = String(reader.result || '');
+      };
+      reader.readAsDataURL(file);
+    });
   }
+
+  function openFilePicker(onDone) {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = 'image/*';
+    inp.multiple = true;
+    inp.onchange = async () => {
+      const files = Array.from(inp.files || []);
+      if (!files.length) return;
+      const list = loadList();
+      let lastId = '';
+      for (const f of files) {
+        const url = await resizeFile(f);
+        if (!url) continue;
+        const id = 'wp_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+        list.push({ id, url });
+        lastId = id;
+      }
+      saveList(list);
+      if (lastId) setCur(lastId);
+      apply();
+      if (onDone) onDone();
+    };
+    inp.click();
+  }
+
+  function injectStyle() {
+    if (document.getElementById('oc-wp-style')) return;
+    const st = document.createElement('style');
+    st.id = 'oc-wp-style';
+    st.textContent = `
+      #${PANEL_ID} {
+        position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
+        z-index: 2147483645; width: min(520px, calc(100vw - 24px));
+        background: rgba(24,24,27,0.88); color: #f4f4f5;
+        backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+        border: 1px solid rgba(255,255,255,0.14); border-radius: 16px;
+        padding: 12px 14px; box-shadow: 0 12px 36px rgba(0,0,0,0.35);
+        font: 13px/1.35 system-ui, -apple-system, sans-serif;
+      }
+      #${PANEL_ID} .oc-wp-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; }
+      #${PANEL_ID} .oc-wp-title { font-weight:600; font-size:13px; }
+      #${PANEL_ID} .oc-wp-btns { display:flex; gap:6px; }
+      #${PANEL_ID} button {
+        border:1px solid rgba(255,255,255,0.16); background:rgba(255,255,255,0.08);
+        color:#f4f4f5; border-radius:8px; padding:5px 10px; font-size:12px; cursor:pointer;
+      }
+      #${PANEL_ID} .oc-wp-shelf {
+        display:flex; gap:8px; overflow-x:auto; padding:4px 2px 6px; touch-action:pan-x;
+      }
+      #${PANEL_ID} .oc-wp-item {
+        position:relative; flex:0 0 68px; height:48px; border-radius:10px; overflow:hidden;
+        border:2px solid rgba(255,255,255,0.14); background:#27272a; user-select:none;
+        transition: transform 0.14s ease, border-color 0.14s ease;
+      }
+      #${PANEL_ID} .oc-wp-item.active { border-color:#60a5fa; }
+      #${PANEL_ID} .oc-wp-item.dragging { opacity:0.65; transform:scale(1.06); z-index:2; }
+      #${PANEL_ID} .oc-wp-item img { width:100%; height:100%; object-fit:cover; pointer-events:none; display:block; }
+      #${PANEL_ID} .oc-wp-del {
+        position:absolute; top:2px; right:2px; width:18px; height:18px; padding:0;
+        border-radius:999px; border:none; background:rgba(0,0,0,0.68); color:#fff;
+        font-size:11px; line-height:18px; text-align:center;
+      }
+      #${PANEL_ID} .oc-wp-alpha {
+        display:flex; align-items:center; gap:10px; margin-top:8px; padding-top:8px;
+        border-top:1px solid rgba(255,255,255,0.1);
+      }
+      #${PANEL_ID} input[type=range] { flex:1; accent-color:#60a5fa; }
+    `;
+    document.head.appendChild(st);
+  }
+
+  function renderPanel() {
+    injectStyle();
+    let panel = document.getElementById(PANEL_ID);
+    if (!panel) {
+      panel = document.createElement('div');
+      panel.id = PANEL_ID;
+      document.body.appendChild(panel);
+    }
+    const list = loadList();
+    const curId = getCur();
+    const active = list.find(x => x.id === curId);
+    const alphaPct = Math.round(getAlpha() * 100);
+
+    panel.innerHTML = `
+      <div class="oc-wp-head">
+        <span class="oc-wp-title">배경화면 (${list.length}장 · 꾹 눌러 순서 이동)</span>
+        <div class="oc-wp-btns">
+          <button type="button" data-act="add">+ 추가</button>
+          <button type="button" data-act="close">닫기</button>
+        </div>
+      </div>
+      <div class="oc-wp-shelf" id="oc-wp-shelf">
+        ${list.length ? list.map(x => `
+          <div class="oc-wp-item ${x.id === curId ? 'active' : ''}" data-id="${x.id}">
+            <img src="${x.url}" alt=""/>
+            <button type="button" class="oc-wp-del" data-del="${x.id}">×</button>
+          </div>
+        `).join('') : '<div style="opacity:0.65;padding:12px 4px;font-size:12px;">+ 추가 버튼을 눌러 사진을 여러 장 넣어 보세요.</div>'}
+      </div>
+      ${active ? `
+        <div class="oc-wp-alpha">
+          <span style="white-space:nowrap;">투명도</span>
+          <input type="range" id="oc-wp-range" min="5" max="60" value="${alphaPct}"/>
+          <span id="oc-wp-val" style="min-width:34px;text-align:right;">${alphaPct}%</span>
+        </div>
+      ` : ''}
+    `;
+
+    panel.querySelector('[data-act="add"]').onclick = () => openFilePicker(renderPanel);
+    panel.querySelector('[data-act="close"]').onclick = () => panel.remove();
+
+    const range = panel.querySelector('#oc-wp-range');
+    if (range) {
+      range.oninput = () => {
+        const pct = Number(range.value);
+        const val = panel.querySelector('#oc-wp-val');
+        if (val) val.textContent = pct + '%';
+        setAlpha(pct / 100);
+        apply();
+      };
+    }
+
+    const shelf = panel.querySelector('#oc-wp-shelf');
+    shelf.querySelectorAll('.oc-wp-del').forEach(btn => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const delId = btn.getAttribute('data-del');
+        const next = loadList().filter(x => x.id !== delId);
+        saveList(next);
+        if (getCur() === delId) setCur('');
+        apply();
+        renderPanel();
+      };
+    });
+
+    // Long-press drag-to-reorder (works on both touch and mouse)
+    let dragEl = null, pressTimer = null, startX = 0, moved = false, dragging = false;
+    shelf.querySelectorAll('.oc-wp-item').forEach(item => {
+      item.addEventListener('pointerdown', (e) => {
+        if (e.target.closest('.oc-wp-del')) return;
+        startX = e.clientX;
+        moved = false;
+        dragging = false;
+        pressTimer = setTimeout(() => {
+          dragging = true;
+          dragEl = item;
+          item.classList.add('dragging');
+          try { item.setPointerCapture(e.pointerId); } catch {}
+        }, 280);
+      });
+      item.addEventListener('pointermove', (e) => {
+        if (Math.abs(e.clientX - startX) > 6) moved = true;
+        if (!dragging || dragEl !== item) return;
+        e.preventDefault();
+        const others = Array.from(shelf.querySelectorAll('.oc-wp-item')).filter(el => el !== dragEl);
+        for (const other of others) {
+          const r = other.getBoundingClientRect();
+          if (e.clientX >= r.left && e.clientX <= r.right) {
+            const after = e.clientX > r.left + r.width / 2;
+            shelf.insertBefore(dragEl, after ? other.nextSibling : other);
+            break;
+          }
+        }
+      });
+      const finish = () => {
+        clearTimeout(pressTimer);
+        if (dragging && dragEl === item) {
+          item.classList.remove('dragging');
+          const order = Array.from(shelf.querySelectorAll('.oc-wp-item')).map(el => el.getAttribute('data-id'));
+          const map = Object.fromEntries(loadList().map(x => [x.id, x]));
+          const reordered = order.map(id => map[id]).filter(Boolean);
+          saveList(reordered);
+          dragEl = null;
+          dragging = false;
+        } else if (!moved && !dragging) {
+          const id = item.getAttribute('data-id');
+          setCur(getCur() === id ? '' : id);
+          apply();
+          renderPanel();
+        }
+      };
+      item.addEventListener('pointerup', finish);
+      item.addEventListener('pointercancel', finish);
+    });
+  }
+
+  function restore() { apply(); }
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', restore, { once: true });
   } else {
     restore();
   }
+
   return {
-    pick() {
-      const inp = document.createElement('input');
-      inp.type = 'file';
-      inp.accept = 'image/*';
-      inp.onchange = () => {
-        const file = inp.files && inp.files[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = () => {
-          const url = String(reader.result || '');
-          try { localStorage.setItem(KEY, url); } catch {}
-          apply(url);
-        };
-        reader.readAsDataURL(file);
-      };
-      inp.click();
-    },
+    pick() { renderPanel(); },
     clear() {
-      try { localStorage.removeItem(KEY); } catch {}
-      apply('');
+      setCur('');
+      apply();
+      if (document.getElementById(PANEL_ID)) renderPanel();
     },
   };
 })();
