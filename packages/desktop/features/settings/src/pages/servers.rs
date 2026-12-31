@@ -331,7 +331,7 @@ const PATCH_NOTES: &[&str] = &[
 
 fn patch_notes_section(p: &Pal) -> El {
     let lines = PATCH_NOTES.iter().enumerate().fold(
-        col().key("settings-patch-notes-list").w_full().p(20.0).gap(8.0).radius(8.0).fill(p.layer1).box_shadow(Pal::ring_in(p.border_muted)),
+        col().key("settings-patch-notes-list").w_full().px(20.0).py(20.0).gap(8.0).radius(8.0).fill(p.layer1).box_shadow(Pal::ring_in(p.border_muted)),
         |list, (at, note)| list.child(text(format!("• {note}")).font(META).color(p.muted).key(format!("settings-patch-note-{at}"))),
     );
     super::section(p, "settings-patch-notes", Some("패치노트"), lines)
