@@ -19,6 +19,7 @@ use opencode_kit::json::lenient::{
 use opencode_kit::servers::ServerKey;
 use opencode_servers::ServerConn;
 use opencode_servers::health::{Health, Indicator, indicator, is_unauthorized};
+use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::popup::{self, Item, Menu, PopupHost};
 use opencode_ui::virtual_key::with_prefixed_key;
