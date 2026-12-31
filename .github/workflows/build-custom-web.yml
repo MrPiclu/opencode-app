@@ -1,0 +1,39 @@
+name: build-custom-web
+on:
+  workflow_dispatch:
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /.gitignore
+            /packages/desktop/
+          sparse-checkout-cone-mode: false
+      - name: Install Rust toolchain
+        working-directory: packages/desktop
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+      - id: bindgen
+        name: Read wasm-bindgen version
+        working-directory: packages/desktop
+        run: echo "version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
+      - name: Install wasm-bindgen-cli
+        working-directory: packages/desktop
+        env:
+          WASM_BINDGEN_VERSION: ${{ steps.bindgen.outputs.version }}
+        run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked --force
+      - name: Build Rune Web
+        working-directory: packages/desktop
+        shell: pwsh
+        env:
+          CARGO_INCREMENTAL: "0"
+          OPENCODE_WEB_FAST: "1"
+        run: scripts/web.ps1 -NoServe -Out "$env:RUNNER_TEMP/web"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opencode-web
+          path: ${{ runner.temp }}/web
