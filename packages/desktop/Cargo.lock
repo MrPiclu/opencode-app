@@ -1609,6 +1609,7 @@ name = "opencode-feature-settings"
 version = "0.0.1"
 dependencies = [
  "harness-log",
+ "js-sys",
  "opencode-i18n",
  "opencode-kernel",
  "opencode-kit",
@@ -1621,6 +1622,7 @@ dependencies = [
  "rune-kit-core",
  "rune-theme-opencode",
  "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]
