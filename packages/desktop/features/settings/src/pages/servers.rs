@@ -492,6 +492,100 @@ fn handle_server_menu_pick(
     }
 }
 
+const TIMER_OPTIONS: &[(i32, &str)] = &[
+    (10, "10분"),
+    (30, "30분"),
+    (60, "1시간"),
+    (180, "3시간"),
+    (0, "끄지 않음"),
+];
+
+fn timer_label(minutes: i32) -> &'static str {
+    TIMER_OPTIONS.iter().find(|(m, _)| *m == minutes).map_or("10분", |(_, l)| *l)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn oc_timer_get() -> i32 {
+    use wasm_bindgen::JsCast;
+    let global = js_sys::global();
+    let Ok(app) = js_sys::Reflect::get(&global, &js_sys::JsString::from("OcApp")) else {
+        return 10;
+    };
+    let Ok(func) = js_sys::Reflect::get(&app, &js_sys::JsString::from("get")) else {
+        return 10;
+    };
+    let Ok(func) = func.dyn_into::<js_sys::Function>() else {
+        return 10;
+    };
+    func.call0(&app).ok().and_then(|v| v.as_f64()).map_or(10, |n| n as i32)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn oc_timer_get() -> i32 {
+    10
+}
+
+#[cfg(target_arch = "wasm32")]
+fn oc_timer_set(minutes: i32) {
+    use wasm_bindgen::JsCast;
+    let global = js_sys::global();
+    let Ok(app) = js_sys::Reflect::get(&global, &js_sys::JsString::from("OcApp")) else {
+        return;
+    };
+    let Ok(func) = js_sys::Reflect::get(&app, &js_sys::JsString::from("set")) else {
+        return;
+    };
+    let Ok(func) = func.dyn_into::<js_sys::Function>() else {
+        return;
+    };
+    let _ = func.call1(&app, &wasm_bindgen_num(minutes));
+}
+
+#[cfg(target_arch = "wasm32")]
+fn wasm_bindgen_num(v: i32) -> js_sys::Number {
+    js_sys::Number::from(v)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn oc_timer_set(_minutes: i32) {}
+
+fn build_timer_menu(current: i32) -> Menu {
+    let mut menu = Menu::new("서버 자동 종료").align(Align::End).gap(4.0).min_width(140.0);
+    for (minutes, label) in TIMER_OPTIONS {
+        let mark = if *minutes == current { format!("{label} ✓") } else { (*label).to_owned() };
+        menu = menu.item(Item::new(minutes.to_string(), mark));
+    }
+    menu
+}
+
+fn server_timer_button<H: SettingsHost + PopupHost + 'static>(p: &Pal, anchor: String, open: bool) -> El {
+    let current = oc_timer_get();
+    let anchor_open = anchor.clone();
+    let face = el()
+        .key(anchor.clone())
+        .role("button")
+        .label(format!("서버 자동 종료: {}", timer_label(current)))
+        .expanded(open)
+        .h(20.0)
+        .px(6.0)
+        .center()
+        .radius(4.0)
+        .focus_default(p)
+        .fill(if open { p.pressed } else { rune::Color::TRANSPARENT })
+        .hover(if open { p.pressed } else { p.hover })
+        .press(p.pressed)
+        .child(text(timer_label(current)).font(META).color(p.muted));
+    popup::menu_button::<H>(face, anchor_open.clone(), move |s: &mut H, tx: &mut Tx| {
+        let cur = oc_timer_get();
+        popup::open(s, build_timer_menu(cur), anchor_open.clone(), tx, |_, picked, tx| {
+            if let Some(m) = picked.and_then(|v| v.parse::<i32>().ok()) {
+                oc_timer_set(m);
+                tx.animated();
+            }
+        });
+    })
+}
+
 fn server_dots<H: SettingsHost + PopupHost + 'static>(
     p: &Pal,
     anchor: String,
@@ -547,7 +641,7 @@ fn server_lead(p: &Pal, health: Option<&Health>, name: String, url: String, badg
 }
 
 #[inline(never)]
-fn own_row_frame(p: &Pal, server: &Server, disabled: bool, hidden: bool, enable: Option<El>, dots: El) -> El {
+fn own_row_frame(p: &Pal, server: &Server, disabled: bool, hidden: bool, enable: Option<El>, timer: El, dots: El) -> El {
     let badge = if disabled {
         Some(("settings-server-disabled-badge", t!("rune.settings.servers.disabled")))
     } else if hidden {
@@ -557,7 +651,7 @@ fn own_row_frame(p: &Pal, server: &Server, disabled: bool, hidden: bool, enable:
     };
     row().key("settings-server-local").w_full().py(20.0).gap(16.0).center_y()
         .child(server_lead(p, server.health.as_ref(), server.name.clone(), server.address(), badge, hidden || disabled))
-        .child(row().gap(8.0).center_y().children(enable).child(dots))
+        .child(row().gap(8.0).center_y().children(enable).child(timer).child(dots))
 }
 
 #[allow(deprecated)]
@@ -565,6 +659,8 @@ fn own_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Serve
     let disabled = s.local_server_disabled();
     let forced = s.local_server_forced_disabled();
     let open = s.popup().open_at("settings-server-menu");
+    let timer_open = s.popup().open_at("settings-server-timer");
+    let timer = server_timer_button::<H>(p, "settings-server-timer".to_owned(), timer_open);
     let dots = server_dots::<H>(p, "settings-server-menu".to_owned(), &server.name, server.key.clone(), None, shell_key, open);
     let enable = (disabled && s.can_toggle_local_server()).then(|| {
         let mut btn = widgets::button(t!("rune.server.menu.enableLocal"), ButtonVariant::Neutral)
@@ -578,7 +674,7 @@ fn own_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Serve
         }
         btn
     });
-    own_row_frame(p, server, disabled, hidden, enable, dots)
+    own_row_frame(p, server, disabled, hidden, enable, timer, dots)
 }
 
 fn open_edit_http(s: &mut dyn SettingsHost, url: &str, tx: &mut Tx) {
@@ -592,17 +688,19 @@ pub fn http_row<H: SettingsHost + PopupHost + 'static>(p: &Pal, server: &HttpSer
 }
 
 #[inline(never)]
-fn http_row_frame(p: &Pal, server: &HttpServer, health: Option<&Health>, hidden: bool, authenticate: Option<El>, dots: El) -> El {
+fn http_row_frame(p: &Pal, server: &HttpServer, health: Option<&Health>, hidden: bool, authenticate: Option<El>, timer: El, dots: El) -> El {
     let badge = hidden.then_some(("settings-server-hidden-badge", t!("settings.servers.hidden")));
     row().w_full().gap(16.0).center_y()
         .child(server_lead(p, health, server.label(), server.url.clone(), badge, hidden))
-        .child(row().gap(8.0).center_y().children(authenticate).child(dots))
+        .child(row().gap(8.0).center_y().children(authenticate).child(timer).child(dots))
 }
 
 #[allow(deprecated)]
 fn http_row_with<H: SettingsHost + PopupHost + 'static>(p: &Pal, server: &HttpServer, health: Option<&Health>, shell_key: Option<ServerKey>, open: bool, hidden: bool) -> El {
     let anchor = format!("settings-server-menu-{}", server.url);
+    let timer_anchor = format!("settings-server-timer-{}", server.url);
     let server_key = ServerConn::http_server(&server.url).map_or_else(|| ServerKey::new(&server.url), |c| c.key());
+    let timer = server_timer_button::<H>(p, timer_anchor, false);
     let dots = server_dots::<H>(p, anchor, server.name.as_deref().unwrap_or(&server.url), server_key, Some(server.url.clone()), shell_key, open);
     let authenticate = is_unauthorized(health).then(|| {
         let url = server.url.clone();
@@ -612,7 +710,7 @@ fn http_row_with<H: SettingsHost + PopupHost + 'static>(p: &Pal, server: &HttpSe
             .build(&kit(p));
         with_prefixed_key("settings-server-authenticate-", &server.url, |k| btn.key(k))
     });
-    http_row_frame(p, server, health, hidden, authenticate, dots)
+    http_row_frame(p, server, health, hidden, authenticate, timer, dots)
 }
 
 /// Desktop's `SettingsServerSwitcher` on a per-server page's header ([`switcher::view`]).

@@ -102,6 +102,27 @@ fn render(s: &App, p: &Pal, from_settings: bool, dir: Option<&str>) -> Vec<El> {
         .hover(p.hover)
         .on_press(dismiss)
         .child(icon(&ic::CLOSE, 16.0).color(p.icon_muted));
+    let patch_notes = row()
+        .key("home-tip-patch-notes")
+        .role("button")
+        .label_static("패치노트")
+        .h(24.0)
+        .shrink()
+        .px(6.0)
+        .center_y()
+        .radius(4.0)
+        .focus_inset(p)
+        .hover(p.hover)
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            let menu = opencode_ui::popup::Menu::new("패치노트 (MrPiclu/opencode-app)")
+                .align(rune::Align::End)
+                .gap(4.0)
+                .min_width(280.0)
+                .item(opencode_ui::popup::Item::new("v1", "네이티브 서버 자동 종료 타이머 (OcApp 연동)"))
+                .item(opencode_ui::popup::Item::new("v2", "홈 팁 우측 네이티브 패치노트 메뉴 추가"));
+            opencode_ui::popup::open_drawn(s, menu, "home-tip-patch-notes".to_owned(), tx, |_, _, _| {});
+        })
+        .child(text("패치노트").font(UI).color(p.faint));
     let hint = row()
         .key("home-tip")
         .h(24.0)
@@ -111,6 +132,7 @@ fn render(s: &App, p: &Pal, from_settings: bool, dir: Option<&str>) -> Vec<El> {
         .gap(4.0)
         .hover_group()
         .child(open)
+        .child(patch_notes)
         .child(session_view::style::hover_reveal(close));
     let place = row()
         .key("home-tip-place")
