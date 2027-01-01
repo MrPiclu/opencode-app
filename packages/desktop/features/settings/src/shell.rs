@@ -468,10 +468,11 @@ fn nav<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, width: f32, height
         .build::<H>(p, col().w_full().shrink().min_h(0.0).scroll_fade(rune::ScrollFade::feather(24.0)).scroll_margin(24.0), list);
     nav.child(col().key("settings-nav-room").w_full().max_h(room).child(groups))
         .child(decor_button::<H>(p))
+        .children(oc_ui_update_available().then(|| ui_update_button::<H>(p)))
         .child(patch_notes_button::<H>(p))
 }
 
-const PATCH_NOTES_SUMMARY: &str = "01-01 12:56 · 입력창 위 그라데이션 막대 제거·배경화면 위 글자 대비 보강(다크·라이트)\n01-01 12:25 · 배경화면 채팅창 뒤 레이어로 변경(글자·버블·사진 선명화)·GIF·동영상 배경 지원\n01-01 11:48 · 권한 요청 알림 한 번 허용/거부 버튼·소리·진동(notify-actions.patch)\n01-01 11:28 · 보내기/정지 버튼 커스텀 이미지·GIF(Rust 네이티브) 추가\n01-01 11:02 · 웹 알림 권한 요청·silent 해제(notify.patch)\n01-01 10:53 · 새 세션 로고 화면 판별(decor.poll) 추가\n01-01 10:22 · 프롬프트 '+' 버튼 네이티브 Rust 아이콘 교체 적용(오버레이 제거)\n01-01 10:19 · 세션 탭 아이콘 변경 메뉴·슬롯 제거\n01-01 09:59 · 상단 세션 탭 우클릭 '아이콘 변경' 수정·로고 스티커 노출 수정·패널 여백 조정\n01-01 09:26 · 세션 탭 우클릭 메뉴 > 이름 바꾸기 아래 '아이콘 변경' 추가\n01-01 09:16 · 설정>모양에 꾸미기 버튼 켜기/끄기·GIF 지원·RanaCode 리네이밍\n01-01 09:08 · 꾸미기(로고 스티커·+버튼·세션 탭 아이콘) 추가\n12-31 15:59 · 배경화면 여러 장 추가·꾹 눌러 순서 변경·투명도 슬라이더\n12-31 15:47 · 패치노트에 커밋 시각 기록 추가\n12-31 15:27 · 모양 > Theme and fonts 배경화면 선택/초기화 추가\n12-31 15:02 · 설정 하단 패치노트 토스트 버튼 이동\n12-31 14:12 · 브라우저용 OcApp 타이머 저장 폴백 추가\n12-31 12:13 · 서버 자동 종료 타이머 버튼 및 홈 패치노트 추가";
+const PATCH_NOTES_SUMMARY: &str = "01-01 13:20 · 로고 스티커를 로고 레이어(네이티브)로 옮겨 팝업 위·로딩 중 노출 수정 + 파일 관리자에서 보기 + ↻ UI 업데이트(핫 리로드)\n01-01 12:56 · 입력창 위 그라데이션 막대 제거·배경화면 위 글자 대비 보강(다크·라이트)\n01-01 12:25 · 배경화면 채팅창 뒤 레이어로 변경(글자·버블·사진 선명화)·GIF·동영상 배경 지원\n01-01 11:48 · 권한 요청 알림 한 번 허용/거부 버튼·소리·진동(notify-actions.patch)\n01-01 11:28 · 보내기/정지 버튼 커스텀 이미지·GIF(Rust 네이티브) 추가\n01-01 11:02 · 웹 알림 권한 요청·silent 해제(notify.patch)\n01-01 10:53 · 새 세션 로고 화면 판별(decor.poll) 추가\n01-01 10:22 · 프롬프트 '+' 버튼 네이티브 Rust 아이콘 교체 적용(오버레이 제거)\n01-01 10:19 · 세션 탭 아이콘 변경 메뉴·슬롯 제거\n01-01 09:59 · 상단 세션 탭 우클릭 '아이콘 변경' 수정·로고 스티커 노출 수정·패널 여백 조정\n01-01 09:26 · 세션 탭 우클릭 메뉴 > 이름 바꾸기 아래 '아이콘 변경' 추가\n01-01 09:16 · 설정>모양에 꾸미기 버튼 켜기/끄기·GIF 지원·RanaCode 리네이밍\n01-01 09:08 · 꾸미기(로고 스티커·+버튼·세션 탭 아이콘) 추가\n12-31 15:59 · 배경화면 여러 장 추가·꾹 눌러 순서 변경·투명도 슬라이더\n12-31 15:47 · 패치노트에 커밋 시각 기록 추가\n12-31 15:27 · 모양 > Theme and fonts 배경화면 선택/초기화 추가\n12-31 15:02 · 설정 하단 패치노트 토스트 버튼 이동\n12-31 14:12 · 브라우저용 OcApp 타이머 저장 폴백 추가\n12-31 12:13 · 서버 자동 종료 타이머 버튼 및 홈 패치노트 추가";
 
 fn oc_decor_open() {
     #[cfg(target_arch = "wasm32")]
@@ -488,6 +489,62 @@ fn oc_decor_open() {
             }
         }
     }
+}
+
+/// Whether the wrapping Android shell (`window.OcApp.updateWebUi`) can hot-swap the web UI bundle
+/// from its latest GitHub release without reinstalling the APK. Hidden in a plain browser.
+#[cfg(target_arch = "wasm32")]
+fn oc_ui_update_available() -> bool {
+    use wasm_bindgen::JsValue;
+    let win = js_sys::global();
+    let Ok(app) = js_sys::Reflect::get(&win, &JsValue::from_str("OcApp")) else { return false };
+    if !app.is_object() {
+        return false;
+    }
+    js_sys::Reflect::get(&app, &JsValue::from_str("updateWebUi")).map(|f| f.is_function()).unwrap_or(false)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn oc_ui_update_available() -> bool {
+    false
+}
+
+fn oc_ui_update() {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsValue;
+        let win = js_sys::global();
+        if let Ok(obj) = js_sys::Reflect::get(&win, &JsValue::from_str("OcApp"))
+            && obj.is_object()
+            && let Ok(f) = js_sys::Reflect::get(&obj, &JsValue::from_str("updateWebUi"))
+            && let Ok(func) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(f)
+        {
+            let _ = func.call0(&obj);
+        }
+    }
+}
+
+fn ui_update_button<H: SettingsHost + 'static>(p: &Pal) -> El {
+    row()
+        .key("settings-ui-update-btn")
+        .role("button")
+        .label("UI 업데이트")
+        .w_full()
+        .h(28.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .radius(6.0)
+        .fill(p.layer1)
+        .box_shadow(Pal::ring_in(p.border_muted))
+        .hover(p.layer3)
+        .hover_group()
+        .hover_motion(NAV_FADE, NAV_FADE)
+        .on_press(move |_s: &mut H, tx: &mut Tx| {
+            tx.instant();
+            oc_ui_update();
+        })
+        .child(text("↻ UI 업데이트").font(TAB).color(p.muted).group_color(p.text).truncate())
 }
 
 fn decor_button<H: SettingsHost + 'static>(p: &Pal) -> El {

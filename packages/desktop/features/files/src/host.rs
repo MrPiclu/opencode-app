@@ -326,6 +326,15 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn open_in_reveal_abs(&mut self, abs_path: &str) {
         let _ = abs_path;
     }
+    /// Whether a wrapping host app can show a file's folder in its file manager (the web build
+    /// inside an Android shell: `window.OcApp.openInFileBrowser`).
+    fn can_open_file_browser(&self) -> bool {
+        false
+    }
+    /// Asks the wrapping host app to show full path `path` in its file manager.
+    fn open_file_browser(&mut self, path: &str) {
+        let _ = path;
+    }
 
     /// Structural visibility stamp covering active/visible file tabs, side/bottom/narrow
     /// state, and session/server routing so quiet `poll_files` frames do zero allocations.

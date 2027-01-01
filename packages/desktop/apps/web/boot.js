@@ -2417,8 +2417,10 @@ window.OcDecor = window.OcDecor || (() => {
   // Rust polls getActionMeta(kind) and reads getActionRgba(kind). Frames are picked lazily from
   // elapsed time (no JS timer runs when nothing is shown); Rust arms the wake only while visible.
   const ACTION_SIZE = 64;
-  const actionStates = { send: newActionState(), stop: newActionState() };
+  const LOGO_SIZE = 128;
+  const actionStates = { send: newActionState(), stop: newActionState(), logo: newActionState() };
   let actionCanvas = null;
+  let logoCanvas = null;
 
   function newActionState() {
     return {
@@ -2432,17 +2434,27 @@ window.OcDecor = window.OcDecor || (() => {
     try { if (typeof window.OcWake === 'function') window.OcWake(); } catch {}
   }
 
-  function drawActionCover(src, sw, sh) {
+  function frameSize(kind) { return kind === 'logo' ? LOGO_SIZE : ACTION_SIZE; }
+
+  function drawActionCover(src, sw, sh, kind) {
+    const S = frameSize(kind || 'send');
     if (!actionCanvas) actionCanvas = document.createElement('canvas');
     const c = actionCanvas;
-    c.width = ACTION_SIZE; c.height = ACTION_SIZE;
+    c.width = S; c.height = S;
     const ctx = c.getContext('2d', { willReadFrequently: true });
-    ctx.clearRect(0, 0, ACTION_SIZE, ACTION_SIZE);
-    const iw = sw || ACTION_SIZE, ih = sh || ACTION_SIZE;
-    const side = Math.max(1, Math.min(iw, ih));
-    const sx = (iw - side) / 2, sy = (ih - side) / 2;
-    try { ctx.drawImage(src, sx, sy, side, side, 0, 0, ACTION_SIZE, ACTION_SIZE); } catch {}
-    const raw = ctx.getImageData(0, 0, ACTION_SIZE, ACTION_SIZE).data;
+    ctx.clearRect(0, 0, S, S);
+    const iw = sw || S, ih = sh || S;
+    if (kind === 'logo') {
+      // Logo sticker keeps its own aspect ratio (object-fit: contain) over transparent padding.
+      const k = Math.min(S / Math.max(1, iw), S / Math.max(1, ih));
+      const dw = iw * k, dh = ih * k;
+      try { ctx.drawImage(src, (S - dw) / 2, (S - dh) / 2, dw, dh); } catch {}
+    } else {
+      const side = Math.max(1, Math.min(iw, ih));
+      const sx = (iw - side) / 2, sy = (ih - side) / 2;
+      try { ctx.drawImage(src, sx, sy, side, side, 0, 0, S, S); } catch {}
+    }
+    const raw = ctx.getImageData(0, 0, S, S).data;
     return new Uint8Array(raw.buffer.slice(0));
   }
 
@@ -2475,11 +2487,12 @@ window.OcDecor = window.OcDecor || (() => {
     return 100;
   }
 
-  function sampleActionFallback(st) {
+  function sampleActionFallback(st, kind) {
     if (!st.fallbackImg || !st.frames) return;
     try {
       const img = st.fallbackImg;
-      const px = drawActionCover(img, img.naturalWidth || ACTION_SIZE, img.naturalHeight || ACTION_SIZE);
+      const FS = frameSize(kind || 'send');
+      const px = drawActionCover(img, img.naturalWidth || FS, img.naturalHeight || FS, kind);
       const prev = st.frames[0];
       if (prev && prev.length === px.length) {
         let diff = false;
@@ -2494,7 +2507,7 @@ window.OcDecor = window.OcDecor || (() => {
   function syncAction(kind, now) {
     const st = actionStates[kind];
     if (!st || !st.frames) return st;
-    if (st.fallbackImg) { sampleActionFallback(st); return st; }
+    if (st.fallbackImg) { sampleActionFallback(st, kind); return st; }
     const idx = actionFrameAt(st, now);
     if (idx !== st.frameIndex) { st.frameIndex = idx; st.version += 1; }
     return st;
@@ -2543,9 +2556,10 @@ window.OcDecor = window.OcDecor || (() => {
               const vf = r && r.image;
               if (!vf) break;
               if (token !== st.token) { try { vf.close(); } catch {} return; }
-              const sw = vf.displayWidth || vf.codedWidth || ACTION_SIZE;
-              const sh = vf.displayHeight || vf.codedHeight || ACTION_SIZE;
-              frames.push(drawActionCover(vf, sw, sh));
+              const FS = frameSize(kind);
+              const sw = vf.displayWidth || vf.codedWidth || FS;
+              const sh = vf.displayHeight || vf.codedHeight || FS;
+              frames.push(drawActionCover(vf, sw, sh, kind));
               const dur = Number(r.duration);
               durations.push(isFinite(dur) && dur > 0 ? Math.max(16, dur / 1000) : 100);
               try { vf.close(); } catch {}
@@ -2573,7 +2587,8 @@ window.OcDecor = window.OcDecor || (() => {
         img.src = url;
       });
       if (token !== st.token) return;
-      const px = drawActionCover(img, img.naturalWidth || img.width || ACTION_SIZE, img.naturalHeight || img.height || ACTION_SIZE);
+      const FS = frameSize(kind);
+      const px = drawActionCover(img, img.naturalWidth || img.width || FS, img.naturalHeight || img.height || FS, kind);
       st.frames = [px];
       st.durations = [100];
       st.totalMs = 100;
@@ -2637,6 +2652,86 @@ window.OcDecor = window.OcDecor || (() => {
     };
   }
 
+  // ── Logo sticker (painted natively by Rust inside the new-session wordmark) ──
+  // Rust polls getLogoMeta() and reads getLogoRgba(); the square RGBA has the current GIF frame
+  // with size / rotation / rounded corners / opacity baked in, so the sticker lives at the real
+  // logo layer (never above popups, never on the loading screen) and moves with the wordmark.
+  let logoComposeSig = '';
+  let logoComposeOut = null;
+
+  function getLogoMeta() {
+    const st = actionStates.logo;
+    if (!st || !st.targetUrl) return null;
+    if (!st.frames) {
+      if (!st.loading && st.failed !== st.targetUrl) loadAction('logo');
+      return { version: st.version, animated: false, loading: !!st.loading, interval: 0 };
+    }
+    const now = performance.now();
+    syncAction('logo', now);
+    return { version: st.version, animated: !!st.animated, loading: false, interval: actionNextDelay(st, now) };
+  }
+
+  function getLogoRgba() {
+    const st = actionStates.logo;
+    if (!st || !st.targetUrl || !st.frames) return null;
+    const now = performance.now();
+    syncAction('logo', now);
+    const S = LOGO_SIZE;
+    const cur = getSlot('logo');
+    const idx = st.frameIndex >= 0 && st.frameIndex < st.frames.length ? st.frameIndex : 0;
+    const frame = st.frames[idx];
+    const size = Math.max(14, Math.min(220, Number(cur.size) || 56));
+    const rot = Math.max(-45, Math.min(45, Number(cur.rot) || 0));
+    const alpha = Math.max(0.1, Math.min(1, Number(cur.alpha) || 1));
+    const radius = Math.max(0, Math.min(60, Number(cur.radius) || 0));
+    const x = Math.max(0, Math.min(100, Number(cur.x)));
+    const y = Math.max(0, Math.min(100, Number(cur.y)));
+    const rad = (rot * Math.PI) / 180;
+    const cs = Math.abs(Math.cos(rad)) + Math.abs(Math.sin(rad));
+    const side = size * cs;
+    const sig = st.version + '|' + idx + '|' + size + '|' + rot + '|' + alpha + '|' + radius;
+    if (logoComposeSig !== sig || !logoComposeOut) {
+      if (!logoCanvas) logoCanvas = document.createElement('canvas');
+      const c = logoCanvas;
+      c.width = S; c.height = S;
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.clearRect(0, 0, S, S);
+      const inner = S / cs;
+      const src = document.createElement('canvas');
+      src.width = S; src.height = S;
+      src.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(frame), S, S), 0, 0);
+      ctx.save();
+      ctx.translate(S / 2, S / 2);
+      ctx.rotate(rad);
+      const rr = Math.min(inner / 2, (radius / Math.max(1, size)) * inner);
+      if (rr > 0.01) {
+        ctx.beginPath();
+        if (typeof ctx.roundRect === 'function') ctx.roundRect(-inner / 2, -inner / 2, inner, inner, rr);
+        else ctx.rect(-inner / 2, -inner / 2, inner, inner);
+        ctx.clip();
+      }
+      ctx.drawImage(src, -inner / 2, -inner / 2, inner, inner);
+      ctx.restore();
+      const raw = ctx.getImageData(0, 0, S, S).data;
+      const out = new Uint8Array(raw.buffer.slice(0));
+      if (alpha < 0.999) {
+        for (let i = 3; i < out.length; i += 4) out[i] = Math.round(out[i] * alpha);
+      }
+      logoComposeSig = sig;
+      logoComposeOut = out;
+    }
+    return {
+      w: S, h: S,
+      rgba: logoComposeOut,
+      side,
+      x: isFinite(x) ? x : 50,
+      y: isFinite(y) ? y : 31,
+      version: st.version,
+      animated: !!st.animated,
+      interval: actionNextDelay(st, now),
+    };
+  }
+
   function load() {
     try {
       const o = JSON.parse(localStorage.getItem(K_DATA) || '{}');
@@ -2681,6 +2776,7 @@ window.OcDecor = window.OcDecor || (() => {
     d[key] = Object.assign({}, meta.def, d[key] || {}, patch);
     save(d);
     if (key === 'plus') refreshPlusRgba();
+    if (key === 'logo') actionStates.logo.version += 1;
     if (actionStates[key]) setActionUrl(key, getSlot(key).url);
     renderLayers();
   }
@@ -2779,8 +2875,11 @@ window.OcDecor = window.OcDecor || (() => {
       });
       el.addEventListener('pointermove', (e) => {
         if (!dragging || !dragMode) return;
-        const dx = ((e.clientX - startX) / Math.max(1, window.innerWidth)) * 100;
-        const dy = ((e.clientY - startY) / Math.max(1, window.innerHeight)) * 100;
+        const wm = (slot.key === 'logo' && typeof window.OcWordmarkState === 'object' && window.OcWordmarkState !== null) ? window.OcWordmarkState : null;
+        const boxW = (wm && wm.w > 0) ? wm.w : Math.max(1, window.innerWidth);
+        const boxH = (wm && wm.h > 0) ? wm.h : Math.max(1, window.innerHeight);
+        const dx = ((e.clientX - startX) / boxW) * 100;
+        const dy = ((e.clientY - startY) / boxH) * 100;
         const nx = Math.max(0, Math.min(100, +(baseX + dx).toFixed(2)));
         const ny = Math.max(0, Math.min(100, +(baseY + dy).toFixed(2)));
         setSlot(slot.key, { x: nx, y: ny });
@@ -2808,19 +2907,26 @@ window.OcDecor = window.OcDecor || (() => {
         continue;
       }
       const st = getSlot(slot.key);
-      const show = !!st.url && (dragMode || ((!st.homeOnly || onLogo) && !(slot.key === 'plus' && onSettings)));
+      const isLogo = slot.key === 'logo';
+      // The logo sticker is painted natively by Rust inside the new-session wordmark, so it never
+      // floats above popups or the loading screen. This DOM copy only appears while the 꾸미기
+      // panel's drag mode is on, anchored to the wordmark box Rust reports.
+      const show = !!st.url && (isLogo ? (dragMode && onLogo) : (dragMode || ((!st.homeOnly || onLogo) && !(slot.key === 'plus' && onSettings))));
       if (!show) {
         el.style.display = 'none';
         continue;
       }
       if (el.src !== st.url) el.src = st.url;
       el.style.display = 'block';
-      if (slot.key === 'logo' && wm && wm.visible && wm.w > 0 && wm.h > 0 && !dragMode) {
-        // Anchor directly over the reported wordmark rectangle
-        const cx = wm.x + (st.x / 100) * wm.w;
-        const cy = wm.y + (st.y / 100) * wm.h;
-        el.style.left = cx + 'px';
-        el.style.top = cy + 'px';
+      if (isLogo) {
+        if (wm && wm.w > 0 && wm.h > 0) {
+          // Anchor directly over the reported wordmark rectangle
+          el.style.left = (wm.x + (st.x / 100) * wm.w) + 'px';
+          el.style.top = (wm.y + (st.y / 100) * wm.h) + 'px';
+        } else {
+          el.style.left = st.x + 'vw';
+          el.style.top = st.y + 'vh';
+        }
       } else {
         el.style.left = st.x + 'vw';
         el.style.top = st.y + 'vh';
@@ -3016,6 +3122,7 @@ window.OcDecor = window.OcDecor || (() => {
     refreshPlusRgba();
     setActionUrl('send', getSlot('send').url);
     setActionUrl('stop', getSlot('stop').url);
+    setActionUrl('logo', getSlot('logo').url);
     renderLayers();
     hookRoutes();
   }
@@ -3028,6 +3135,8 @@ window.OcDecor = window.OcDecor || (() => {
     getPlusRgba,
     getActionRgba,
     getActionMeta,
+    getLogoRgba,
+    getLogoMeta,
     refreshPlusRgba,
     toggle,
     renderLayers,

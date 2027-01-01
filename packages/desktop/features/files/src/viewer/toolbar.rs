@@ -267,6 +267,11 @@ fn open_artifact_menu(
                         h.toast_succeed(opencode_i18n::t!("common.copied").to_owned(), String::new());
                     }
                 }
+                Some("file-browser") => {
+                    if let Some(full) = copy_file_path(h, &sid, &at) {
+                        h.open_file_browser(&full);
+                    }
+                }
                 Some(id) if id.starts_with("app:") && !crate::data::is_outside(&at) => h.open_in_pick(&at, id, false, tx),
                 _ => {}
             }
@@ -469,6 +474,10 @@ fn artifact_menu(host: &dyn FilesHost, path: &str, downloadable: bool, previewab
         ));
     }
     menu = menu.item(Item::new("copy", opencode_i18n::t!("plugin.file.open.copyPath")));
+    if !crate::data::is_virtual(path) && host.can_open_file_browser() {
+        let app = opencode_i18n::t!("plugin.file.open.fileManager");
+        menu = menu.item(Item::new("file-browser", opencode_i18n::t!("plugin.file.view.reveal", app = app)));
+    }
     if !outside && host.can_open_in() {
         menu = menu.submenu("open-in", opencode_i18n::t!("plugin.file.open.in"), open_in_apps_menu(host));
     }

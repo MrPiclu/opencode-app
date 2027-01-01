@@ -2,6 +2,7 @@
 
 pub use opencode_feature_files::*;
 
+mod file_browser;
 pub(crate) mod html_preview;
 pub(crate) mod pdf;
 pub(crate) mod pose;
@@ -279,6 +280,8 @@ impl FilesHost for App {
     fn open_in_reveal_abs(&mut self, abs_path: &str) {
         crate::open_in::reveal_abs(self, abs_path.to_owned());
     }
+    fn can_open_file_browser(&self) -> bool { file_browser::available() }
+    fn open_file_browser(&mut self, path: &str) { file_browser::open(path); }
 
     fn visibility_stamp(&self) -> Option<u64> { reply::visibility_stamp(self) }
 

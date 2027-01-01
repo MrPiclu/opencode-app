@@ -150,8 +150,26 @@ mod web {
             let (stem, weak) = letter_colors(p);
             let (stem, weak) = (stem.alpha(stem.a * 0.16), weak.alpha(weak.a * 0.16));
             let still = logo_at(k, stem, weak).key("wordmark").absolute(at[0], at[1]);
-            let boxed =
+            let mut boxed =
                 el().key("wordmark-box").w(bw as f32).h(bh as f32).instant_changes().child(still);
+            // The page's logo sticker (`OcDecor` in boot.js) is painted here, inside the wordmark
+            // box: it scales and moves with the logo, sits under popups and menus, and never
+            // appears while the page is still booting (no DOM overlay above the canvas).
+            if let Some(st) = crate::view::decor::logo_sticker() {
+                let cx = (st.x / 100.0) * bw as f32;
+                let cy = (st.y / 100.0) * bh as f32;
+                boxed = boxed.child(
+                    el().key("wordmark-sticker")
+                        .absolute(cx - st.side / 2.0, cy - st.side / 2.0)
+                        .size(st.side, st.side)
+                        .pixels_fit(&st.pixels, rune::SurfaceFit::Fill)
+                        .a11y_hidden(),
+                );
+            }
+            // Report the wordmark box to the page (from the previous layout pass) so the 꾸미기
+            // panel's drag overlay anchors to the same rectangle.
+            let rect = rune::memo::layout_with("wordmark-box", |r| [r[0], r[1], r[2], r[3]]);
+            crate::view::decor::set_wordmark_rect(rect);
             row().key("wordmark-row").w_full().justify_center().child(boxed)
         }
 

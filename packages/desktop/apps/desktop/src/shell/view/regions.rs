@@ -134,6 +134,8 @@ pub(super) fn draft_region(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
         [panel_sz.0.to_bits(), panel_sz.1.to_bits()],
         crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::NewSessionComposerAfter),
         crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::ComposerBefore),
+        // The native logo sticker painted inside the wordmark (GIF frames, size, rotation).
+        crate::view::decor::logo_revision(),
     );
     let page = rune::region_with("draft", inputs, || draft_page(s, p, panel_sz));
     if *s.diag.debug {
