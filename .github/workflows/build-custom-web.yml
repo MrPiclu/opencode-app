@@ -19,6 +19,9 @@ jobs:
         run: |
           rustup toolchain install
           rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "packages/desktop -> target"
       - id: bindgen
         name: Read wasm-bindgen version
         working-directory: packages/desktop
