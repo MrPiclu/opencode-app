@@ -659,6 +659,10 @@ impl Sink for System {
             if let Some(rs) = note.route_session.as_deref().filter(|s| !s.is_empty() && *s != note.session) {
                 info.push(("route_session", rs));
             }
+            let (once, deny): (&str, &str) = (&opencode_i18n::t!("ui.permission.allowOnce"), &opencode_i18n::t!("ui.permission.deny"));
+            if let Some(actions::Ask::Permission { request, .. }) = note.ask.as_ref() { // Android shows two buttons at most; `web_sw` makes them from `sw.action.*`.
+                info.extend([("request", request.as_str()), ("kind", "permission"), ("sw.action.once", once), ("sw.action.reject", deny)]);
+            }
             let _ = fallback(&note.id, note.title, &note.body, &info);
         }
         #[cfg(not(target_arch = "wasm32"))]

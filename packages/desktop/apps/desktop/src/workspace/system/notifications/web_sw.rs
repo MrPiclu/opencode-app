@@ -349,9 +349,29 @@ fn build_show_options(
         &JsValue::from_str("silent"),
         &JsValue::from_bool(false),
     );
+    // Sound again when a notification replaces one with the same tag (a tag is required for it).
+    if !id.is_empty() {
+        let _ = Reflect::set(&opts, &JsValue::from_str("renotify"), &JsValue::from_bool(true));
+    }
+    let vibrate = Array::of3(&JsValue::from_f64(200.0), &JsValue::from_f64(100.0), &JsValue::from_f64(200.0));
+    let _ = Reflect::set(&opts, &JsValue::from_str("vibrate"), &vibrate);
     let info_arr = Array::new();
+    let actions = Array::new();
     for (k, v) in pairs {
+        // `sw.action.<id>` = label: a button (`sw.js` sends its id back as `rune.action`).
+        if let Some(action) = k.strip_prefix("sw.action.") {
+            let button = Object::new();
+            let _ = Reflect::set(&button, &JsValue::from_str("action"), &JsValue::from_str(action));
+            let _ = Reflect::set(&button, &JsValue::from_str("title"), &JsValue::from_str(v));
+            actions.push(&button);
+            continue;
+        }
         info_arr.push(&Array::of2(&JsValue::from_str(k), &JsValue::from_str(v)));
+    }
+    if actions.length() > 0 {
+        let _ = Reflect::set(&opts, &JsValue::from_str("actions"), &actions);
+        // A request waits for an answer: keep it up where the platform allows.
+        let _ = Reflect::set(&opts, &JsValue::from_str("requireInteraction"), &JsValue::from_bool(true));
     }
     let data = Object::new();
     let _ = Reflect::set(&data, &JsValue::from_str("id"), &JsValue::from_str(id));

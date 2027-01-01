@@ -488,7 +488,10 @@ self.addEventListener('notificationclick', event => {
   event.notification.close();
   const data = event.notification.data;
   const id = typeof data?.id === 'string' ? data.id : (event.notification.tag || '');
-  const info = Array.isArray(data?.info) ? data.info : [];
+  const baseInfo = Array.isArray(data?.info) ? data.info : [];
+  // A button (allow once / deny) answers in place: the page reads it as `rune.action`.
+  const action = typeof event.action === 'string' ? event.action : '';
+  const info = action ? [...baseInfo, ['rune.action', action]] : baseInfo;
   const infoVal = key => info.find(pair => Array.isArray(pair) && pair[0] === key)?.[1];
   const sid = typeof data?.session === 'string' ? data.session : infoVal('session');
   const rawServer = typeof data?.server === 'string' && data.server ? data.server : infoVal('server');
@@ -503,7 +506,7 @@ self.addEventListener('notificationclick', event => {
     const target = candidates.find(c => c.focused) ?? candidates[0];
     if (target) {
       try { target.postMessage({ type: 'NOTIFICATION_CLICK', id, info }); } catch {}
-      if (typeof target.focus === 'function') {
+      if (!action && typeof target.focus === 'function') {
         try { await target.focus(); } catch {}
       }
       return;
