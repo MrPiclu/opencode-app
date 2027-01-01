@@ -445,6 +445,16 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
             ),
         ),
         (
+            "settings-decor-fab",
+            setting(
+                p,
+                "settings-decor-fab",
+                "꾸미기 버튼",
+                "켜면 우측 하단에 꾸미기(로고 스티커·GIF·버튼 이미지) 버튼이 표시됩니다.",
+                decor_fab_controls::<Self>(p),
+            ),
+        ),
+        (
             "settings-ui-font",
             setting(
                 p,
@@ -584,6 +594,58 @@ fn oc_wallpaper_call(method: &str) {
     {
         let _ = method;
     }
+}
+
+fn oc_decor_call(method: &str, arg: Option<bool>) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsValue;
+        let win = js_sys::global();
+        if let Ok(obj) = js_sys::Reflect::get(&win, &JsValue::from_str("OcDecor")) {
+            if obj.is_object() {
+                if let Ok(f) = js_sys::Reflect::get(&obj, &JsValue::from_str(method)) {
+                    if let Ok(func) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(f) {
+                        match arg {
+                            Some(v) => { let _ = func.call1(&obj, &JsValue::from_bool(v)); }
+                            None => { let _ = func.call0(&obj); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (method, arg);
+    }
+}
+
+fn decor_fab_controls<H: SettingsHost + 'static>(p: &Pal) -> El {
+    let btn_style = |key: &'static str, label: &'static str, on: bool| {
+        row()
+            .key(key)
+            .role("button")
+            .label(label)
+            .h(28.0)
+            .px(12.0)
+            .center_y()
+            .radius(6.0)
+            .fill(p.layer2)
+            .box_shadow(Pal::ring_in(p.border_muted))
+            .hover(p.layer3)
+            .hover_group()
+            .on_press(move |_s: &mut H, tx: &mut Tx| {
+                tx.instant();
+                oc_decor_call("setFabVisible", Some(on));
+            })
+            .child(text(label).font(BODY).color(p.text))
+    };
+    row()
+        .key("settings-decor-fab-controls")
+        .gap(8.0)
+        .center_y()
+        .child(btn_style("settings-decor-fab-on", "켜기", true))
+        .child(btn_style("settings-decor-fab-off", "끄기", false))
 }
 
 fn wallpaper_controls<H: SettingsHost + 'static>(p: &Pal) -> El {

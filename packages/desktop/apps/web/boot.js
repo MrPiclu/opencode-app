@@ -2010,13 +2010,14 @@ if (!needsSlash) {
   })();
 }
 
-// OcDecor: logo sticker + custom button/tab icon replacements with route-aware visibility & live drag.
+// OcDecor v2: animated GIF support, toggleable FAB, overflow-safe panel, wordmark-aware sticker visibility.
 window.OcDecor = window.OcDecor || (() => {
   const K_DATA = 'oc-app.decor.v1';
+  const K_FAB = 'oc-app.decor.fab';
   const PANEL_ID = 'oc-decor-panel';
   const FAB_ID = 'oc-decor-fab';
   const SLOTS = [
-    { key: 'logo', label: '로고 스티커 (홈 opencode 위)', def: { x: 50, y: 31, size: 56, rot: 0, alpha: 1, radius: 0, homeOnly: true } },
+    { key: 'logo', label: '로고 스티커 (새 세션 로고 위)', def: { x: 50, y: 31, size: 56, rot: 0, alpha: 1, radius: 0, homeOnly: true } },
     { key: 'plus', label: '프롬프트 + 버튼 이미지', def: { x: 18, y: 55, size: 28, rot: 0, alpha: 1, radius: 8, homeOnly: false } },
     { key: 'tab',  label: '세션 탭 좌측 아이콘', def: { x: 10, y: 2.8, size: 20, rot: 0, alpha: 1, radius: 5, homeOnly: false } },
   ];
@@ -2033,6 +2034,30 @@ window.OcDecor = window.OcDecor || (() => {
   function save(d) {
     try { localStorage.setItem(K_DATA, JSON.stringify(d)); } catch {}
   }
+  function isFabVisible() {
+    try {
+      const v = localStorage.getItem(K_FAB);
+      return v === '1';
+    } catch { return false; }
+  }
+  function setFabVisible(on) {
+    try { localStorage.setItem(K_FAB, on ? '1' : '0'); } catch {}
+    ensureFab();
+    const b = document.getElementById(FAB_ID);
+    if (b) b.style.display = on ? 'block' : 'none';
+    if (!on) {
+      const p = document.getElementById(PANEL_ID);
+      if (p) p.style.display = 'none';
+      dragMode = false;
+      renderLayers();
+    }
+  }
+  function toggleFab() {
+    const next = !isFabVisible();
+    setFabVisible(next);
+    return next;
+  }
+
   function getSlot(key) {
     const meta = SLOTS.find(s => s.key === key) || SLOTS[0];
     const d = load();
@@ -2052,20 +2077,31 @@ window.OcDecor = window.OcDecor || (() => {
     renderLayers();
   }
 
-  function isHomeRoute() {
-    const p = (location.pathname || '/').replace(/\/+$/, '') || '/';
-    if (p.includes('/settings')) return false;
-    if (p.includes('/session/')) return false;
-    return true;
-  }
   function isSettingsRoute() {
     return (location.pathname || '').includes('/settings');
   }
+  function isLogoScreen() {
+    // If Rust reports live wordmark visibility, trust it 100%!
+    if (typeof window.OcWordmarkState === 'object' && window.OcWordmarkState !== null) {
+      return !!window.OcWordmarkState.visible;
+    }
+    const p = (location.pathname || '/').replace(/\/+$/, '') || '/';
+    if (p.includes('/settings')) return false;
+    if (p.includes('/session/')) return false;
+    if (p.includes('/projects') || p.includes('/browse')) return false;
+    return p.includes('/draft') || p.includes('/new');
+  }
 
-  function resizeImage(file, maxPx) {
+  function readFileAsDataUrl(file, maxPx) {
     return new Promise((resolve) => {
+      const isGif = file.type === 'image/gif' || /\.gif$/i.test(file.name || '');
       const r = new FileReader();
       r.onload = () => {
+        if (isGif) {
+          // Preserve animated GIF frames untouched!
+          resolve(String(r.result || ''));
+          return;
+        }
         const img = new Image();
         img.onload = () => {
           let w = img.naturalWidth || img.width;
@@ -2079,12 +2115,8 @@ window.OcDecor = window.OcDecor || (() => {
           c.width = w; c.height = h;
           const ctx = c.getContext('2d');
           ctx.drawImage(img, 0, 0, w, h);
-          try {
-            // Preserve transparency (PNG/WebP) for character stickers!
-            resolve(c.toDataURL('image/png'));
-          } catch {
-            resolve(String(r.result || ''));
-          }
+          try { resolve(c.toDataURL('image/png')); }
+          catch { resolve(String(r.result || '')); }
         };
         img.onerror = () => resolve(String(r.result || ''));
         img.src = String(r.result || '');
@@ -2096,11 +2128,11 @@ window.OcDecor = window.OcDecor || (() => {
   function pickImage(key, onDone) {
     const inp = document.createElement('input');
     inp.type = 'file';
-    inp.accept = 'image/*';
+    inp.accept = 'image/*,image/gif';
     inp.onchange = async () => {
       const f = inp.files && inp.files[0];
       if (!f) return;
-      const url = await resizeImage(f, key === 'logo' ? 512 : 256);
+      const url = await readFileAsDataUrl(f, key === 'logo' ? 512 : 256);
       if (!url) return;
       setSlot(key, { url });
       if (onDone) onDone();
@@ -2117,7 +2149,6 @@ window.OcDecor = window.OcDecor || (() => {
       el.alt = slot.key;
       el.draggable = false;
       el.style.cssText = 'position:fixed;transform-origin:center center;object-fit:contain;z-index:2147483641;user-select:none;-webkit-user-select:none;touch-action:none;';
-      // Live drag support when dragMode is ON
       let dragging = false, startX = 0, startY = 0, baseX = 0, baseY = 0;
       el.addEventListener('pointerdown', (e) => {
         if (!dragMode) return;
@@ -2149,21 +2180,30 @@ window.OcDecor = window.OcDecor || (() => {
 
   function renderLayers() {
     if (!document.body) return;
-    const onHome = isHomeRoute();
+    const onLogo = isLogoScreen();
     const onSettings = isSettingsRoute();
+    const wm = (typeof window.OcWordmarkState === 'object' && window.OcWordmarkState !== null) ? window.OcWordmarkState : null;
     for (const slot of SLOTS) {
       const el = ensureStickerEl(slot);
       if (!el) continue;
       const st = getSlot(slot.key);
-      const show = !!st.url && (dragMode || ((!st.homeOnly || onHome) && !(slot.key === 'plus' && onSettings)));
+      const show = !!st.url && (dragMode || ((!st.homeOnly || onLogo) && !(slot.key === 'plus' && onSettings)));
       if (!show) {
         el.style.display = 'none';
         continue;
       }
       if (el.src !== st.url) el.src = st.url;
       el.style.display = 'block';
-      el.style.left = st.x + 'vw';
-      el.style.top = st.y + 'vh';
+      if (slot.key === 'logo' && wm && wm.visible && wm.w > 0 && wm.h > 0 && !dragMode) {
+        // Anchor directly over the reported wordmark rectangle
+        const cx = wm.x + (st.x / 100) * wm.w;
+        const cy = wm.y + (st.y / 100) * wm.h;
+        el.style.left = cx + 'px';
+        el.style.top = cy + 'px';
+      } else {
+        el.style.left = st.x + 'vw';
+        el.style.top = st.y + 'vh';
+      }
       el.style.width = st.size + 'px';
       el.style.height = st.size + 'px';
       el.style.opacity = String(st.alpha);
@@ -2172,11 +2212,7 @@ window.OcDecor = window.OcDecor || (() => {
       el.style.pointerEvents = dragMode ? 'auto' : 'none';
       el.style.outline = dragMode ? '2px dashed #60a5fa' : 'none';
       el.style.cursor = dragMode ? 'grab' : 'default';
-      if (slot.key !== 'logo') {
-        el.style.objectFit = 'cover';
-      } else {
-        el.style.objectFit = 'contain';
-      }
+      el.style.objectFit = slot.key === 'logo' ? 'contain' : 'cover';
     }
   }
 
@@ -2185,7 +2221,7 @@ window.OcDecor = window.OcDecor || (() => {
     if (p) return p;
     p = document.createElement('div');
     p.id = PANEL_ID;
-    p.style.cssText = 'position:fixed;right:12px;bottom:48px;width:300px;max-width:calc(100vw - 24px);max-height:76vh;overflow-y:auto;background:rgba(24,24,27,0.96);color:#f4f4f5;border:1px solid rgba(255,255,255,0.14);border-radius:14px;padding:12px;z-index:2147483645;font:12.5px/1.4 -apple-system,BlinkMacSystemFont,sans-serif;box-shadow:0 12px 32px rgba(0,0,0,0.5);backdrop-filter:blur(12px);display:none;';
+    p.style.cssText = 'box-sizing:border-box;position:fixed;right:12px;bottom:48px;width:292px;max-width:calc(100vw - 24px);max-height:74vh;overflow-y:auto;overflow-x:hidden;background:rgba(24,24,27,0.96);color:#f4f4f5;border:1px solid rgba(255,255,255,0.14);border-radius:14px;padding:12px;z-index:2147483645;font:12.5px/1.4 -apple-system,BlinkMacSystemFont,sans-serif;box-shadow:0 12px 32px rgba(0,0,0,0.5);backdrop-filter:blur(12px);display:none;';
     document.body.appendChild(p);
     return p;
   }
@@ -2196,25 +2232,24 @@ window.OcDecor = window.OcDecor || (() => {
     p.innerHTML = '';
 
     const hdr = document.createElement('div');
-    hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;';
+    hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;gap:6px;';
     const title = document.createElement('b');
-    title.textContent = '꾸미기 (스티커 · 아이콘)';
-    title.style.fontSize = '13.5px';
+    title.textContent = '꾸미기 (스티커 · GIF · 아이콘)';
+    title.style.cssText = 'font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
     const closeBtn = document.createElement('button');
     closeBtn.textContent = '닫기';
-    closeBtn.style.cssText = 'background:#3f3f46;color:#fff;border:0;border-radius:7px;padding:4px 9px;font-size:11.5px;cursor:pointer;';
+    closeBtn.style.cssText = 'box-sizing:border-box;flex-shrink:0;background:#3f3f46;color:#fff;border:0;border-radius:7px;padding:4px 9px;font-size:11.5px;cursor:pointer;';
     closeBtn.onclick = () => { dragMode = false; renderLayers(); p.style.display = 'none'; };
     hdr.append(title, closeBtn);
     p.appendChild(hdr);
 
-    // Slot selector tabs
     const tabs = document.createElement('div');
     tabs.style.cssText = 'display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;margin-bottom:10px;';
     for (const sl of SLOTS) {
       const b = document.createElement('button');
       b.textContent = sl.key === 'logo' ? '로고' : (sl.key === 'plus' ? '+ 버튼' : '탭 아이콘');
       const on = activeSlot === sl.key;
-      b.style.cssText = `border:1px solid ${on ? '#60a5fa' : 'rgba(255,255,255,0.12)'};background:${on ? '#1d4ed8' : '#27272a'};color:#fff;border-radius:8px;padding:6px 4px;font-size:11.5px;font-weight:${on ? '700' : '500'};cursor:pointer;`;
+      b.style.cssText = `box-sizing:border-box;border:1px solid ${on ? '#60a5fa' : 'rgba(255,255,255,0.12)'};background:${on ? '#1d4ed8' : '#27272a'};color:#fff;border-radius:8px;padding:6px 4px;font-size:11.5px;font-weight:${on ? '700' : '500'};cursor:pointer;`;
       b.onclick = () => { activeSlot = sl.key; renderPanel(); };
       tabs.appendChild(b);
     }
@@ -2222,28 +2257,26 @@ window.OcDecor = window.OcDecor || (() => {
 
     const slotMeta = SLOTS.find(s => s.key === activeSlot) || SLOTS[0];
     const lbl = document.createElement('div');
-    lbl.textContent = slotMeta.label;
-    lbl.style.cssText = 'color:#a1a1aa;font-size:11.5px;margin-bottom:6px;';
+    lbl.textContent = slotMeta.label + ' (PNG · JPG · GIF 지원)';
+    lbl.style.cssText = 'color:#a1a1aa;font-size:11px;margin-bottom:6px;';
     p.appendChild(lbl);
 
-    // Pick / Clear / Wallpaper buttons
     const actRow = document.createElement('div');
     actRow.style.cssText = 'display:flex;gap:6px;margin-bottom:10px;';
     const pickBtn = document.createElement('button');
-    pickBtn.textContent = cur.url ? '이미지 변경' : '이미지 선택';
-    pickBtn.style.cssText = 'flex:1;background:#2563eb;color:#fff;border:0;border-radius:8px;padding:7px;font-weight:600;cursor:pointer;';
+    pickBtn.textContent = cur.url ? '이미지·GIF 변경' : '이미지·GIF 선택';
+    pickBtn.style.cssText = 'box-sizing:border-box;flex:1;min-width:0;background:#2563eb;color:#fff;border:0;border-radius:8px;padding:7px 8px;font-weight:600;font-size:12px;cursor:pointer;';
     pickBtn.onclick = () => pickImage(activeSlot, renderPanel);
     const clrBtn = document.createElement('button');
     clrBtn.textContent = '초기화';
-    clrBtn.style.cssText = 'background:#3f3f46;color:#fff;border:0;border-radius:8px;padding:7px 10px;cursor:pointer;';
+    clrBtn.style.cssText = 'box-sizing:border-box;flex-shrink:0;background:#3f3f46;color:#fff;border:0;border-radius:8px;padding:7px 10px;font-size:12px;cursor:pointer;';
     clrBtn.onclick = () => { clearSlot(activeSlot); renderPanel(); };
     actRow.append(pickBtn, clrBtn);
     p.appendChild(actRow);
 
-    // Drag toggle
     const dragBtn = document.createElement('button');
     dragBtn.textContent = dragMode ? '위치 드래그 ON (손가락으로 이동 중)' : '위치 직접 드래그 켜기';
-    dragBtn.style.cssText = `width:100%;margin-bottom:10px;border:1px solid ${dragMode ? '#60a5fa' : 'rgba(255,255,255,0.14)'};background:${dragMode ? 'rgba(59,130,246,0.22)' : '#27272a'};color:#fff;border-radius:8px;padding:7px;font-weight:600;cursor:pointer;`;
+    dragBtn.style.cssText = `box-sizing:border-box;width:100%;margin-bottom:10px;border:1px solid ${dragMode ? '#60a5fa' : 'rgba(255,255,255,0.14)'};background:${dragMode ? 'rgba(59,130,246,0.22)' : '#27272a'};color:#fff;border-radius:8px;padding:7px;font-weight:600;font-size:12px;cursor:pointer;`;
     dragBtn.onclick = () => { dragMode = !dragMode; renderLayers(); renderPanel(); };
     p.appendChild(dragBtn);
 
@@ -2257,7 +2290,7 @@ window.OcDecor = window.OcDecor || (() => {
       top.append(nSpan, vSpan);
       const inp = document.createElement('input');
       inp.type = 'range'; inp.min = String(min); inp.max = String(max); inp.step = String(step); inp.value = String(val);
-      inp.style.width = '100%';
+      inp.style.cssText = 'box-sizing:border-box;width:100%;margin:0;';
       inp.oninput = () => {
         const num = Number(inp.value);
         vSpan.textContent = num + unit;
@@ -2274,27 +2307,25 @@ window.OcDecor = window.OcDecor || (() => {
     addSlider('투명도', 10, 100, 5, Math.round(cur.alpha * 100), '%', (v) => setSlot(activeSlot, { alpha: v / 100 }));
     addSlider('모서리 둥글기', 0, 60, 1, cur.radius, 'px', (v) => setSlot(activeSlot, { radius: v }));
 
-    // Home-only checkbox
     const homeLbl = document.createElement('label');
     homeLbl.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:11.5px;color:#d4d4d8;margin:6px 0 10px;cursor:pointer;';
     const homeChk = document.createElement('input');
     homeChk.type = 'checkbox';
     homeChk.checked = !!cur.homeOnly;
     homeChk.onchange = () => setSlot(activeSlot, { homeOnly: homeChk.checked });
-    homeLbl.append(homeChk, document.createTextNode('홈 화면(opencode 로고)에서만 보이기'));
+    homeLbl.append(homeChk, document.createTextNode('새 세션 로고 화면에서만 보이기'));
     p.appendChild(homeLbl);
 
-    // Quick link to Wallpaper
     if (window.OcWallpaper) {
       const wpRow = document.createElement('div');
       wpRow.style.cssText = 'border-top:1px solid rgba(255,255,255,0.12);padding-top:8px;display:flex;gap:6px;';
       const wpPick = document.createElement('button');
       wpPick.textContent = '배경화면 관리';
-      wpPick.style.cssText = 'flex:1;background:#27272a;color:#e4e4e7;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:6px;cursor:pointer;';
+      wpPick.style.cssText = 'box-sizing:border-box;flex:1;background:#27272a;color:#e4e4e7;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:6px;font-size:12px;cursor:pointer;';
       wpPick.onclick = () => { try { window.OcWallpaper.pick(); } catch {} };
       const wpClr = document.createElement('button');
       wpClr.textContent = '배경 초기화';
-      wpClr.style.cssText = 'background:#27272a;color:#e4e4e7;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:6px 9px;cursor:pointer;';
+      wpClr.style.cssText = 'box-sizing:border-box;background:#27272a;color:#e4e4e7;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:6px 9px;font-size:12px;cursor:pointer;';
       wpClr.onclick = () => { try { window.OcWallpaper.clear(); } catch {} };
       wpRow.append(wpPick, wpClr);
       p.appendChild(wpRow);
@@ -2302,14 +2333,18 @@ window.OcDecor = window.OcDecor || (() => {
   }
 
   function ensureFab() {
-    if (!document.body || document.getElementById(FAB_ID)) return;
-    const b = document.createElement('button');
-    b.id = FAB_ID;
-    b.type = 'button';
-    b.textContent = '꾸미기';
-    b.style.cssText = 'position:fixed;right:10px;bottom:10px;z-index:2147483644;background:rgba(24,24,27,0.72);color:#e4e4e7;border:1px solid rgba(255,255,255,0.18);border-radius:999px;padding:4px 10px;font:11px/1.2 -apple-system,BlinkMacSystemFont,sans-serif;cursor:pointer;backdrop-filter:blur(6px);';
-    b.onclick = () => toggle();
-    document.body.appendChild(b);
+    if (!document.body) return;
+    let b = document.getElementById(FAB_ID);
+    if (!b) {
+      b = document.createElement('button');
+      b.id = FAB_ID;
+      b.type = 'button';
+      b.textContent = '꾸미기';
+      b.style.cssText = 'position:fixed;right:10px;bottom:10px;z-index:2147483644;background:rgba(24,24,27,0.78);color:#e4e4e7;border:1px solid rgba(255,255,255,0.18);border-radius:999px;padding:4px 10px;font:11px/1.2 -apple-system,BlinkMacSystemFont,sans-serif;cursor:pointer;backdrop-filter:blur(6px);';
+      b.onclick = () => toggle();
+      document.body.appendChild(b);
+    }
+    b.style.display = isFabVisible() ? 'block' : 'none';
   }
 
   function toggle() {
@@ -2338,7 +2373,7 @@ window.OcDecor = window.OcDecor || (() => {
       return r;
     };
     window.addEventListener('popstate', () => setTimeout(renderLayers, 40));
-    setInterval(renderLayers, 700);
+    setInterval(renderLayers, 500);
   }
 
   function init() {
@@ -2350,5 +2385,14 @@ window.OcDecor = window.OcDecor || (() => {
   if (document.body) init();
   else window.addEventListener('DOMContentLoaded', init, { once: true });
 
-  return { open: () => { renderPanel(); buildPanel().style.display = 'block'; }, toggle, renderLayers, pickImage, clearSlot };
+  return {
+    open: () => { renderPanel(); buildPanel().style.display = 'block'; },
+    toggle,
+    renderLayers,
+    pickImage,
+    clearSlot,
+    isFabVisible,
+    setFabVisible,
+    toggleFab,
+  };
 })();
