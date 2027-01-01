@@ -2387,6 +2387,13 @@ window.OcDecor = window.OcDecor || (() => {
 
   return {
     open: () => { renderPanel(); buildPanel().style.display = 'block'; },
+    openTabIcon: () => {
+      activeSlot = 'tab';
+      pickImage('tab', () => {
+        renderLayers();
+        renderPanel();
+      });
+    },
     toggle,
     renderLayers,
     pickImage,

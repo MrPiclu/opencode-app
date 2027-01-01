@@ -298,7 +298,9 @@ pub(super) fn open_session_menu(
     .unwrap_or_default();
     let muted = crate::session_menu::preferences::muted(server, id);
     // Rename, Copy and Export first, then everything else.
-    let mut menu = Menu::new(t!("command.category.session")).item(Item::new("rename", t!("common.rename")).enabled(!regenerating));
+    let mut menu = Menu::new(t!("command.category.session"))
+        .item(Item::new("rename", t!("common.rename")).enabled(!regenerating))
+        .item(Item::new("change-icon", "아이콘 변경"));
     if let Some(crate::session_menu::Line::Sub { id: sid, title, enabled, menu: sub }) = copy_sub {
         menu = menu.submenu_enabled(sid, title, enabled, sub);
     }
@@ -343,6 +345,7 @@ pub(super) fn open_session_menu(
         let before = (*s.route).clone();
         match picked {
             "rename" => s.open_rename_dialog(&target),
+            "change-icon" => open_tab_icon_picker(&sid),
             "pin" => {
                 let r = PinRef::new(srv.clone(), sid.clone());
                 pins::update(s, |d| if pinned { d.unpin(&r) } else { d.pin(r) });
@@ -364,4 +367,25 @@ pub(super) fn open_session_menu(
         }
         super::archive::animate_unless_switched(s, &before, tx);
     });
+}
+
+fn open_tab_icon_picker(session_id: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsValue;
+        let win = js_sys::global();
+        if let Ok(obj) = js_sys::Reflect::get(&win, &JsValue::from_str("OcDecor")) {
+            if obj.is_object() {
+                if let Ok(f) = js_sys::Reflect::get(&obj, &JsValue::from_str("openTabIcon")) {
+                    if let Ok(func) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(f) {
+                        let _ = func.call1(&obj, &JsValue::from_str(session_id));
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = session_id;
+    }
 }
