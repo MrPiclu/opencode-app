@@ -41,13 +41,18 @@ pub(super) fn wrap_timeline_scroll(
             .inert()
             .a11y_hidden()
     });
-    let bottom_fade = (edge > 0.0).then(|| {
+    // The fade into the composer is a ground-to-clear wash over the timeline's foot. Every stop
+    // scales the ground's own alpha (`Color::alpha` sets an absolute alpha): with a wallpaper
+    // behind the canvas `p.bg_base.a` is 0, and an absolute `.alpha(0.84)` would paint a dark (or
+    // light) horizontal bar right above the composer instead of fading to nothing, so the strip
+    // is skipped entirely when the ground itself is transparent.
+    let bottom_fade = (edge > 0.0 && p.bg_base.a > 0.0).then(|| {
         let bg = p.bg_base;
         let stops = [
             (0.0, bg),
-            (0.25, bg.alpha(0.84)),
-            (0.50, bg.alpha(0.50)),
-            (0.75, bg.alpha(0.16)),
+            (0.25, bg.alpha(bg.a * 0.84)),
+            (0.50, bg.alpha(bg.a * 0.50)),
+            (0.75, bg.alpha(bg.a * 0.16)),
             (1.0, bg.alpha(0.0)),
         ];
         el().key("timeline-bottom-fade")

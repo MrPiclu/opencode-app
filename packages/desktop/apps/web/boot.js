@@ -44,6 +44,7 @@ window.OcWallpaper = window.OcWallpaper || (() => {
   const STORE = 'blobs';
   const LAYER_ID = 'oc-wallpaper-layer';
   const MEDIA_ID = 'oc-wallpaper-media';
+  const VEIL_ID = 'oc-wallpaper-veil';
   const PANEL_ID = 'oc-wallpaper-panel';
   const ALPHA_MIN = 5;
   const ALPHA_MAX = 100;
@@ -56,6 +57,7 @@ window.OcWallpaper = window.OcWallpaper || (() => {
   let applySeq = 0;
   let migratedV1 = false;
   let dbPromise = null;
+  let veilWatch = false;
   const urlCache = new Map();
   const memBlobs = new Map();
 
@@ -172,6 +174,53 @@ window.OcWallpaper = window.OcWallpaper || (() => {
     return el;
   }
 
+  // Subtle readability veil over the artwork (still behind the canvas, so never over text):
+  // a soft dark wash in dark mode so the light ink stays crisp, a soft light wash in light mode
+  // so the dark ink stays crisp on busy or dark artwork. Gentle, so the wallpaper still shows.
+  function isDarkGround() {
+    try {
+      const scheme = document.documentElement && document.documentElement.dataset ? document.documentElement.dataset.scheme : '';
+      if (scheme === 'dark') return true;
+      if (scheme === 'light') return false;
+      return typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches;
+    } catch { return true; }
+  }
+  function veilColor() {
+    return isDarkGround() ? 'rgba(8,8,12,0.30)' : 'rgba(252,252,255,0.34)';
+  }
+  function applyVeil(layer) {
+    if (!layer) return;
+    let veil = layer.querySelector('#' + VEIL_ID);
+    if (!veil) {
+      veil = document.createElement('div');
+      veil.id = VEIL_ID;
+      veil.setAttribute('aria-hidden', 'true');
+      veil.style.cssText = 'position:absolute;inset:0;pointer-events:none;';
+      layer.appendChild(veil);
+    }
+    veil.style.background = veilColor();
+    if (!veilWatch) {
+      veilWatch = true;
+      try {
+        if (typeof MutationObserver === 'function' && document.documentElement) {
+          new MutationObserver(() => {
+            const l = document.getElementById(LAYER_ID);
+            if (l && active) applyVeil(l);
+          }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-scheme'] });
+        }
+        if (typeof matchMedia === 'function') {
+          const mq = matchMedia('(prefers-color-scheme: dark)');
+          if (mq && mq.addEventListener) {
+            mq.addEventListener('change', () => {
+              const l = document.getElementById(LAYER_ID);
+              if (l && active) applyVeil(l);
+            });
+          }
+        }
+      } catch {}
+    }
+  }
+
   function setActive(on) {
     on = !!on;
     if (active === on) return;
@@ -202,6 +251,8 @@ window.OcWallpaper = window.OcWallpaper || (() => {
       try { old.removeAttribute('src'); if (typeof old.load === 'function') old.load(); } catch {}
       old.remove();
     }
+    const oldVeil = layer.querySelector('#' + VEIL_ID);
+    if (oldVeil) oldVeil.remove();
   }
 
   function renderItem(item, url) {
@@ -245,6 +296,7 @@ window.OcWallpaper = window.OcWallpaper || (() => {
       const media = document.getElementById(MEDIA_ID);
       if (media) media.style.opacity = String(getAlpha());
     }
+    applyVeil(layer);
     layer.style.display = 'block';
     setActive(true);
   }
