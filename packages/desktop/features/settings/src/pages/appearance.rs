@@ -334,6 +334,7 @@ trait AppearanceOps {
     fn renderer_about_el(&self, p: &Pal) -> El;
     fn nav_mode_rows(&self, p: &Pal) -> Vec<(&'static str, El)>;
     fn wallpaper_row(&self, p: &Pal) -> El;
+    fn decor_fab_row(&self, p: &Pal) -> El;
 }
 
 impl<H: SettingsHost + PopupHost + 'static> AppearanceOps for H {
@@ -374,6 +375,10 @@ impl<H: SettingsHost + PopupHost + 'static> AppearanceOps for H {
 
     fn wallpaper_row(&self, p: &Pal) -> El {
         wallpaper_controls::<Self>(p)
+    }
+
+    fn decor_fab_row(&self, p: &Pal) -> El {
+        decor_fab_controls::<Self>(p)
     }
 }
 
@@ -451,7 +456,7 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
                 "settings-decor-fab",
                 "꾸미기 버튼",
                 "켜면 우측 하단에 꾸미기(로고 스티커·GIF·버튼 이미지) 버튼이 표시됩니다.",
-                decor_fab_controls::<Self>(p),
+                ops.decor_fab_row(p),
             ),
         ),
         (
