@@ -212,10 +212,7 @@ pub(super) fn open_lines(s: &mut App, t: &Target) -> Vec<Line> {
                 let sep = (!extra.is_empty()).then_some(Line::Sep);
                 return extra.into_iter().chain(sep).chain(close).collect();
             }
-            [
-                item("rename", opencode_i18n::t!("common.rename"), known && !regenerating),
-                item("change-icon", "아이콘 변경", true),
-            ]
+            [item("rename", opencode_i18n::t!("common.rename"), known && !regenerating)]
                 .into_iter()
                 .chain(extra)
                 .chain(read_toggle_line(s, t))

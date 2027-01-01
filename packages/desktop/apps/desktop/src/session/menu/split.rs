@@ -288,24 +288,6 @@ pub(super) fn copy_submenu(s: &App, server: &ServerKey, id: &str) -> Option<Line
 }
 
 pub(super) fn run(s: &mut App, t: &Target, id: &str, tx: &mut Tx) {
-    if id == "change-icon" {
-        #[cfg(target_arch = "wasm32")]
-        {
-            use wasm_bindgen::JsValue;
-            let win = js_sys::global();
-            if let Ok(obj) = js_sys::Reflect::get(&win, &JsValue::from_str("OcDecor")) {
-                if obj.is_object() {
-                    if let Ok(f) = js_sys::Reflect::get(&obj, &JsValue::from_str("openTabIcon")) {
-                        if let Ok(func) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(f) {
-                            let _ = func.call1(&obj, &JsValue::from_str(&t.id));
-                        }
-                    }
-                }
-            }
-        }
-        let _ = (s, tx);
-        return;
-    }
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { (eager_module().run)(s, t, id, tx); }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]

@@ -2019,7 +2019,6 @@ window.OcDecor = window.OcDecor || (() => {
   const SLOTS = [
     { key: 'logo', label: '로고 스티커 (새 세션 로고 위)', def: { x: 50, y: 31, size: 56, rot: 0, alpha: 1, radius: 0, homeOnly: true } },
     { key: 'plus', label: '프롬프트 + 버튼 이미지', def: { x: 18, y: 55, size: 28, rot: 0, alpha: 1, radius: 8, homeOnly: false } },
-    { key: 'tab',  label: '세션 탭 좌측 아이콘', def: { x: 10, y: 2.8, size: 20, rot: 0, alpha: 1, radius: 5, homeOnly: false } },
   ];
 
   let dragMode = false;
@@ -2387,13 +2386,6 @@ window.OcDecor = window.OcDecor || (() => {
 
   return {
     open: () => { renderPanel(); buildPanel().style.display = 'block'; },
-    openTabIcon: () => {
-      activeSlot = 'tab';
-      pickImage('tab', () => {
-        renderLayers();
-        renderPanel();
-      });
-    },
     toggle,
     renderLayers,
     pickImage,
