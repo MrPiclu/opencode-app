@@ -3,6 +3,8 @@ on:
   workflow_dispatch:
   push:
     branches: [dev]
+permissions:
+  contents: write
 jobs:
   web:
     runs-on: ubuntu-24.04
@@ -42,3 +44,18 @@ jobs:
         with:
           name: opencode-web
           path: ${{ runner.temp }}/web
+      - name: Package & publish web-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          cd "${{ runner.temp }}/web"
+          zip -qr "${{ runner.temp }}/opencode-web.zip" .
+          printf '{"sha":"%s","time":"%s"}\n' "${GITHUB_SHA}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${{ runner.temp }}/web-meta.json"
+          gh release delete web-latest -y --cleanup-tag || true
+          gh release create web-latest \
+            "${{ runner.temp }}/opencode-web.zip" \
+            "${{ runner.temp }}/web-meta.json" \
+            --title "opencode-web latest" \
+            --notes "commit ${GITHUB_SHA} (${{ github.event.head_commit.message }})" \
+            --latest
