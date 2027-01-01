@@ -2019,6 +2019,8 @@ window.OcDecor = window.OcDecor || (() => {
   const SLOTS = [
     { key: 'logo', label: '로고 스티커 (새 세션 로고 위)', def: { x: 50, y: 31, size: 56, rot: 0, alpha: 1, radius: 0, homeOnly: true } },
     { key: 'plus', label: '프롬프트 + 버튼 이미지', def: { x: 18, y: 55, size: 28, rot: 0, alpha: 1, radius: 8, homeOnly: false } },
+    { key: 'send', label: '보내기 버튼 (Send)', def: { x: 50, y: 50, size: 28, rot: 0, alpha: 1, radius: 6, homeOnly: false }, native: true },
+    { key: 'stop', label: '정지 · 대기 중 버튼 (Stop)', def: { x: 50, y: 50, size: 28, rot: 0, alpha: 1, radius: 6, homeOnly: false }, native: true },
   ];
 
   let dragMode = false;
@@ -2076,6 +2078,230 @@ window.OcDecor = window.OcDecor || (() => {
     return plusRgbaCache;
   }
 
+  // ── Composer Send / Stop button icons (drawn natively in Rust; still image or animated GIF) ──
+  // Rust polls getActionMeta(kind) and reads getActionRgba(kind). Frames are picked lazily from
+  // elapsed time (no JS timer runs when nothing is shown); Rust arms the wake only while visible.
+  const ACTION_SIZE = 64;
+  const actionStates = { send: newActionState(), stop: newActionState() };
+  let actionCanvas = null;
+
+  function newActionState() {
+    return {
+      targetUrl: '', loading: false, frames: null, durations: null, totalMs: 0,
+      animated: false, fallbackImg: null, frameIndex: 0, version: 0,
+      startedAt: 0, token: 0, failed: '',
+    };
+  }
+
+  function pokeWake() {
+    try { if (typeof window.OcWake === 'function') window.OcWake(); } catch {}
+  }
+
+  function drawActionCover(src, sw, sh) {
+    if (!actionCanvas) actionCanvas = document.createElement('canvas');
+    const c = actionCanvas;
+    c.width = ACTION_SIZE; c.height = ACTION_SIZE;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.clearRect(0, 0, ACTION_SIZE, ACTION_SIZE);
+    const iw = sw || ACTION_SIZE, ih = sh || ACTION_SIZE;
+    const side = Math.max(1, Math.min(iw, ih));
+    const sx = (iw - side) / 2, sy = (ih - side) / 2;
+    try { ctx.drawImage(src, sx, sy, side, side, 0, 0, ACTION_SIZE, ACTION_SIZE); } catch {}
+    const raw = ctx.getImageData(0, 0, ACTION_SIZE, ACTION_SIZE).data;
+    return new Uint8Array(raw.buffer.slice(0));
+  }
+
+  function actionFrameAt(st, now) {
+    const n = st.frames ? st.frames.length : 0;
+    if (!st.animated || n <= 1) return 0;
+    const total = st.totalMs > 0 ? st.totalMs : n * 100;
+    let t = (now - st.startedAt) % total;
+    if (t < 0) t += total;
+    let acc = 0;
+    for (let i = 0; i < n; i++) {
+      acc += st.durations[i] || 100;
+      if (t < acc) return i;
+    }
+    return n - 1;
+  }
+
+  function actionNextDelay(st, now) {
+    if (st.fallbackImg) return 80;
+    const n = st.frames ? st.frames.length : 0;
+    if (!st.animated || n <= 1) return 0;
+    const total = st.totalMs > 0 ? st.totalMs : n * 100;
+    let t = (now - st.startedAt) % total;
+    if (t < 0) t += total;
+    let acc = 0;
+    for (let i = 0; i < n; i++) {
+      acc += st.durations[i] || 100;
+      if (t < acc) return Math.max(8, acc - t);
+    }
+    return 100;
+  }
+
+  function sampleActionFallback(st) {
+    if (!st.fallbackImg || !st.frames) return;
+    try {
+      const img = st.fallbackImg;
+      const px = drawActionCover(img, img.naturalWidth || ACTION_SIZE, img.naturalHeight || ACTION_SIZE);
+      const prev = st.frames[0];
+      if (prev && prev.length === px.length) {
+        let diff = false;
+        for (let i = 0; i < px.length; i++) { if (px[i] !== prev[i]) { diff = true; break; } }
+        if (!diff) return;
+      }
+      st.frames[0] = px;
+      st.version += 1;
+    } catch {}
+  }
+
+  function syncAction(kind, now) {
+    const st = actionStates[kind];
+    if (!st || !st.frames) return st;
+    if (st.fallbackImg) { sampleActionFallback(st); return st; }
+    const idx = actionFrameAt(st, now);
+    if (idx !== st.frameIndex) { st.frameIndex = idx; st.version += 1; }
+    return st;
+  }
+
+  function resetAction(kind) {
+    const st = actionStates[kind];
+    st.token += 1;
+    st.targetUrl = '';
+    st.loading = false;
+    st.frames = null;
+    st.durations = null;
+    st.totalMs = 0;
+    st.animated = false;
+    st.fallbackImg = null;
+    st.frameIndex = 0;
+    st.failed = '';
+    st.version += 1;
+  }
+
+  async function loadAction(kind) {
+    const st = actionStates[kind];
+    const url = st.targetUrl || '';
+    if (!url) return;
+    const token = st.token;
+    st.loading = true;
+    try {
+      const isGif = /^data:image\/gif/i.test(url);
+      if (isGif && typeof ImageDecoder === 'function') {
+        let ok = false;
+        try {
+          const blob = await (await fetch(url)).blob();
+          const data = await blob.arrayBuffer();
+          if (token !== st.token) return;
+          const dec = new ImageDecoder({ data, type: 'image/gif' });
+          try {
+            await dec.tracks.ready;
+            let count = 1;
+            try {
+              const track = dec.tracks.selectedTrack;
+              if (track && track.frameCount > 0) count = track.frameCount;
+            } catch {}
+            const frames = [], durations = [];
+            for (let i = 0; i < count; i++) {
+              const r = await dec.decode({ frameIndex: i });
+              const vf = r && r.image;
+              if (!vf) break;
+              if (token !== st.token) { try { vf.close(); } catch {} return; }
+              const sw = vf.displayWidth || vf.codedWidth || ACTION_SIZE;
+              const sh = vf.displayHeight || vf.codedHeight || ACTION_SIZE;
+              frames.push(drawActionCover(vf, sw, sh));
+              const dur = Number(r.duration);
+              durations.push(isFinite(dur) && dur > 0 ? Math.max(16, dur / 1000) : 100);
+              try { vf.close(); } catch {}
+            }
+            if (token !== st.token) return;
+            if (frames.length > 0) {
+              st.frames = frames;
+              st.durations = durations;
+              st.totalMs = durations.reduce((a, b) => a + b, 0) || frames.length * 100;
+              st.animated = frames.length > 1;
+              st.frameIndex = -1;
+              st.startedAt = performance.now();
+              st.version += 1;
+              ok = true;
+            }
+          } finally { try { dec.close(); } catch {} }
+        } catch (e) { ok = false; }
+        if (ok) return;
+      }
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = () => reject(new Error('action image load failed'));
+        img.src = url;
+      });
+      if (token !== st.token) return;
+      const px = drawActionCover(img, img.naturalWidth || img.width || ACTION_SIZE, img.naturalHeight || img.height || ACTION_SIZE);
+      st.frames = [px];
+      st.durations = [100];
+      st.totalMs = 100;
+      st.animated = isGif;
+      st.fallbackImg = isGif ? img : null;
+      st.frameIndex = 0;
+      st.startedAt = performance.now();
+      st.version += 1;
+    } catch (e) {
+      if (token === st.token) {
+        st.frames = null;
+        st.failed = url;
+        st.version += 1;
+      }
+    } finally {
+      if (token === st.token) {
+        st.loading = false;
+        pokeWake();
+      }
+    }
+  }
+
+  function setActionUrl(kind, url) {
+    const st = actionStates[kind];
+    if (!st) return;
+    url = url || '';
+    if ((st.targetUrl || '') === url) {
+      if (!url || st.loading || st.frames) return;
+    }
+    resetAction(kind);
+    st.targetUrl = url;
+    if (url) loadAction(kind);
+    else pokeWake();
+  }
+
+  function getActionMeta(kind) {
+    const st = actionStates[kind];
+    if (!st || !st.targetUrl) return null;
+    if (!st.frames) {
+      if (!st.loading && st.failed !== st.targetUrl) loadAction(kind);
+      return { version: st.version, animated: false, loading: !!st.loading, interval: 0 };
+    }
+    const now = performance.now();
+    syncAction(kind, now);
+    return { version: st.version, animated: !!st.animated, loading: false, interval: actionNextDelay(st, now) };
+  }
+
+  function getActionRgba(kind) {
+    const st = actionStates[kind];
+    if (!st || !st.targetUrl || !st.frames) return null;
+    const now = performance.now();
+    syncAction(kind, now);
+    const idx = st.frameIndex >= 0 && st.frameIndex < st.frames.length ? st.frameIndex : 0;
+    return {
+      w: ACTION_SIZE, h: ACTION_SIZE,
+      rgba: st.frames[idx],
+      size: 28, radius: 6,
+      version: st.version,
+      animated: !!st.animated,
+      interval: actionNextDelay(st, now),
+    };
+  }
+
   function load() {
     try {
       const o = JSON.parse(localStorage.getItem(K_DATA) || '{}');
@@ -2120,6 +2346,7 @@ window.OcDecor = window.OcDecor || (() => {
     d[key] = Object.assign({}, meta.def, d[key] || {}, patch);
     save(d);
     if (key === 'plus') refreshPlusRgba();
+    if (actionStates[key]) setActionUrl(key, getSlot(key).url);
     renderLayers();
   }
   function clearSlot(key) {
@@ -2127,6 +2354,7 @@ window.OcDecor = window.OcDecor || (() => {
     delete d[key];
     save(d);
     if (key === 'plus') { plusRgbaCache = null; plusRgbaVersion += 1; }
+    if (actionStates[key]) setActionUrl(key, '');
     renderLayers();
   }
 
@@ -2239,8 +2467,8 @@ window.OcDecor = window.OcDecor || (() => {
     for (const slot of SLOTS) {
       const el = ensureStickerEl(slot);
       if (!el) continue;
-      // 'plus' is now rendered natively by Rust inside add_menu::trigger (no fake JS overlay).
-      if (slot.key === 'plus') {
+      // 'plus' and the composer Send/Stop icons are rendered natively by Rust (no JS overlay).
+      if (slot.key === 'plus' || slot.native) {
         el.style.display = 'none';
         continue;
       }
@@ -2302,10 +2530,11 @@ window.OcDecor = window.OcDecor || (() => {
     p.appendChild(hdr);
 
     const tabs = document.createElement('div');
-    tabs.style.cssText = 'display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;margin-bottom:10px;';
+    tabs.style.cssText = 'display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:4px;margin-bottom:10px;';
+    const TAB_LABELS = { logo: '로고', plus: '+ 버튼', send: '보내기', stop: '정지' };
     for (const sl of SLOTS) {
       const b = document.createElement('button');
-      b.textContent = sl.key === 'logo' ? '로고' : (sl.key === 'plus' ? '+ 버튼' : '탭 아이콘');
+      b.textContent = TAB_LABELS[sl.key] || '탭 아이콘';
       const on = activeSlot === sl.key;
       b.style.cssText = `box-sizing:border-box;border:1px solid ${on ? '#60a5fa' : 'rgba(255,255,255,0.12)'};background:${on ? '#1d4ed8' : '#27272a'};color:#fff;border-radius:8px;padding:6px 4px;font-size:11.5px;font-weight:${on ? '700' : '500'};cursor:pointer;`;
       b.onclick = () => { activeSlot = sl.key; renderPanel(); };
@@ -2332,47 +2561,60 @@ window.OcDecor = window.OcDecor || (() => {
     actRow.append(pickBtn, clrBtn);
     p.appendChild(actRow);
 
-    const dragBtn = document.createElement('button');
-    dragBtn.textContent = dragMode ? '위치 드래그 ON (손가락으로 이동 중)' : '위치 직접 드래그 켜기';
-    dragBtn.style.cssText = `box-sizing:border-box;width:100%;margin-bottom:10px;border:1px solid ${dragMode ? '#60a5fa' : 'rgba(255,255,255,0.14)'};background:${dragMode ? 'rgba(59,130,246,0.22)' : '#27272a'};color:#fff;border-radius:8px;padding:7px;font-weight:600;font-size:12px;cursor:pointer;`;
-    dragBtn.onclick = () => { dragMode = !dragMode; renderLayers(); renderPanel(); };
-    p.appendChild(dragBtn);
+    if (slotMeta.native) {
+      const info = document.createElement('div');
+      info.textContent = '세션 프롬프트창 오른쪽 버튼에 이 이미지·GIF가 표시됩니다. GIF는 움직이고, 초기화하면 기본 아이콘으로 돌아갑니다.';
+      info.style.cssText = 'color:#a1a1aa;font-size:11px;line-height:1.45;margin-bottom:8px;';
+      p.appendChild(info);
+      if (cur.url && /^data:image\//.test(cur.url)) {
+        const pv = document.createElement('img');
+        pv.src = cur.url;
+        pv.style.cssText = 'display:block;width:72px;height:72px;object-fit:cover;border-radius:12px;margin:0 auto 10px;background:#18181b;border:1px solid rgba(255,255,255,0.12);';
+        p.appendChild(pv);
+      }
+    } else {
+      const dragBtn = document.createElement('button');
+      dragBtn.textContent = dragMode ? '위치 드래그 ON (손가락으로 이동 중)' : '위치 직접 드래그 켜기';
+      dragBtn.style.cssText = `box-sizing:border-box;width:100%;margin-bottom:10px;border:1px solid ${dragMode ? '#60a5fa' : 'rgba(255,255,255,0.14)'};background:${dragMode ? 'rgba(59,130,246,0.22)' : '#27272a'};color:#fff;border-radius:8px;padding:7px;font-weight:600;font-size:12px;cursor:pointer;`;
+      dragBtn.onclick = () => { dragMode = !dragMode; renderLayers(); renderPanel(); };
+      p.appendChild(dragBtn);
 
-    function addSlider(name, min, max, step, val, unit, onInput) {
-      const wrap = document.createElement('label');
-      wrap.style.cssText = 'display:block;margin-bottom:7px;';
-      const top = document.createElement('div');
-      top.style.cssText = 'display:flex;justify-content:space-between;font-size:11.5px;color:#d4d4d8;margin-bottom:2px;';
-      const nSpan = document.createElement('span'); nSpan.textContent = name;
-      const vSpan = document.createElement('span'); vSpan.textContent = val + unit;
-      top.append(nSpan, vSpan);
-      const inp = document.createElement('input');
-      inp.type = 'range'; inp.min = String(min); inp.max = String(max); inp.step = String(step); inp.value = String(val);
-      inp.style.cssText = 'box-sizing:border-box;width:100%;margin:0;';
-      inp.oninput = () => {
-        const num = Number(inp.value);
-        vSpan.textContent = num + unit;
-        onInput(num);
-      };
-      wrap.append(top, inp);
-      p.appendChild(wrap);
+      function addSlider(name, min, max, step, val, unit, onInput) {
+        const wrap = document.createElement('label');
+        wrap.style.cssText = 'display:block;margin-bottom:7px;';
+        const top = document.createElement('div');
+        top.style.cssText = 'display:flex;justify-content:space-between;font-size:11.5px;color:#d4d4d8;margin-bottom:2px;';
+        const nSpan = document.createElement('span'); nSpan.textContent = name;
+        const vSpan = document.createElement('span'); vSpan.textContent = val + unit;
+        top.append(nSpan, vSpan);
+        const inp = document.createElement('input');
+        inp.type = 'range'; inp.min = String(min); inp.max = String(max); inp.step = String(step); inp.value = String(val);
+        inp.style.cssText = 'box-sizing:border-box;width:100%;margin:0;';
+        inp.oninput = () => {
+          const num = Number(inp.value);
+          vSpan.textContent = num + unit;
+          onInput(num);
+        };
+        wrap.append(top, inp);
+        p.appendChild(wrap);
+      }
+
+      addSlider('크기', 14, 220, 1, cur.size, 'px', (v) => setSlot(activeSlot, { size: v }));
+      addSlider('가로 위치 (X)', 0, 100, 0.5, cur.x, '%', (v) => setSlot(activeSlot, { x: v }));
+      addSlider('세로 위치 (Y)', 0, 100, 0.5, cur.y, '%', (v) => setSlot(activeSlot, { y: v }));
+      addSlider('회전', -45, 45, 1, cur.rot, '°', (v) => setSlot(activeSlot, { rot: v }));
+      addSlider('투명도', 10, 100, 5, Math.round(cur.alpha * 100), '%', (v) => setSlot(activeSlot, { alpha: v / 100 }));
+      addSlider('모서리 둥글기', 0, 60, 1, cur.radius, 'px', (v) => setSlot(activeSlot, { radius: v }));
+
+      const homeLbl = document.createElement('label');
+      homeLbl.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:11.5px;color:#d4d4d8;margin:6px 0 10px;cursor:pointer;';
+      const homeChk = document.createElement('input');
+      homeChk.type = 'checkbox';
+      homeChk.checked = !!cur.homeOnly;
+      homeChk.onchange = () => setSlot(activeSlot, { homeOnly: homeChk.checked });
+      homeLbl.append(homeChk, document.createTextNode('새 세션 로고 화면에서만 보이기'));
+      p.appendChild(homeLbl);
     }
-
-    addSlider('크기', 14, 220, 1, cur.size, 'px', (v) => setSlot(activeSlot, { size: v }));
-    addSlider('가로 위치 (X)', 0, 100, 0.5, cur.x, '%', (v) => setSlot(activeSlot, { x: v }));
-    addSlider('세로 위치 (Y)', 0, 100, 0.5, cur.y, '%', (v) => setSlot(activeSlot, { y: v }));
-    addSlider('회전', -45, 45, 1, cur.rot, '°', (v) => setSlot(activeSlot, { rot: v }));
-    addSlider('투명도', 10, 100, 5, Math.round(cur.alpha * 100), '%', (v) => setSlot(activeSlot, { alpha: v / 100 }));
-    addSlider('모서리 둥글기', 0, 60, 1, cur.radius, 'px', (v) => setSlot(activeSlot, { radius: v }));
-
-    const homeLbl = document.createElement('label');
-    homeLbl.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:11.5px;color:#d4d4d8;margin:6px 0 10px;cursor:pointer;';
-    const homeChk = document.createElement('input');
-    homeChk.type = 'checkbox';
-    homeChk.checked = !!cur.homeOnly;
-    homeChk.onchange = () => setSlot(activeSlot, { homeOnly: homeChk.checked });
-    homeLbl.append(homeChk, document.createTextNode('새 세션 로고 화면에서만 보이기'));
-    p.appendChild(homeLbl);
 
     if (window.OcWallpaper) {
       const wpRow = document.createElement('div');
@@ -2437,6 +2679,8 @@ window.OcDecor = window.OcDecor || (() => {
   function init() {
     ensureFab();
     refreshPlusRgba();
+    setActionUrl('send', getSlot('send').url);
+    setActionUrl('stop', getSlot('stop').url);
     renderLayers();
     hookRoutes();
   }
@@ -2447,6 +2691,8 @@ window.OcDecor = window.OcDecor || (() => {
   return {
     open: () => { renderPanel(); buildPanel().style.display = 'block'; },
     getPlusRgba,
+    getActionRgba,
+    getActionMeta,
     refreshPlusRgba,
     toggle,
     renderLayers,

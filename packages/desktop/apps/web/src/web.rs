@@ -164,6 +164,7 @@ pub fn start(server: Option<String>, password: Option<String>) {
         };
         let app = attach_fonts(web_api::rune_app(app_spec).args(args));
         let handle = app.handle();
+        expose_decor_wake(handle.clone());
         let wake = web_api::launch_inbox_waker(handle.clone());
         let i18n_wake = wake.clone();
         opencode_i18n::on_loaded(move || i18n_wake());
@@ -227,6 +228,7 @@ pub fn start(server: Option<String>, password: Option<String>) {
         let app_spec = rune::AppSpec { families: web_api::launch_families(), poll: Some(poll), ..web_api::spec(web_api::new_app) };
         let app = attach_fonts(web_api::rune_app(app_spec).args(args));
         let handle = app.handle();
+        expose_decor_wake(handle.clone());
         let wake = web_api::launch_inbox_waker(handle.clone());
         let i18n_wake = wake.clone();
         opencode_i18n::on_loaded(move || i18n_wake());
@@ -331,6 +333,19 @@ fn sync_device_scale(handle: rune::AppHandle<App>) {
     });
     watch_device_pixel_ratio(on_change.as_ref().unchecked_ref());
     on_change.forget();
+}
+
+/// Lets the page's decor layer (`window.OcDecor` in `boot.js`) ask for a frame: it calls
+/// `window.OcWake()` when a custom Send/Stop button image or GIF finishes decoding or a slot
+/// changes, so Rust paints it without waiting for another input event.
+fn expose_decor_wake(handle: rune::AppHandle<App>) {
+    let wake = Closure::<dyn FnMut()>::new(move || {
+        handle.update(|_, tx| tx.wake_after(std::time::Duration::ZERO));
+    });
+    let win = js_sys::global();
+    let cb: &wasm_bindgen::JsValue = wake.as_ref().unchecked_ref();
+    let _ = js_sys::Reflect::set(&win, &wasm_bindgen::JsValue::from_str("OcWake"), cb);
+    wake.forget();
 }
 
 /// The app's poll, then the browser's history catching up with where it went.

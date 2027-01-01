@@ -30,6 +30,7 @@ unicode-segmentation = "1"
 rune = { workspace = true, features = ["bmp", "gif", "icc", "ico", "jpeg", "png", "svg", "webp"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
 wasm-bindgen = "0.2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]

@@ -92,7 +92,17 @@ pub(in crate::shell::view) fn bar(s: &App, p: &Pal) -> Option<El> {
     let stop = matches!(action, Delivery::Stop);
     let ink = if stop { p.text } else { session_view::composer::submit_ink(p, p.bg_base, sendable) };
     let submit = if stop { submit.fill(p.layer1) } else { session_view::composer::submit_surface(submit, p, sendable) };
-    let mark = icon(if stop { &ic::STOP } else if shell { &ic::ARROW_UNDO_DOWN } else { &ic::ARROW_UP }, 16.0).color(ink).shrink_by(0.0);
+    // Custom Send / Stop image or animated GIF (`OcDecor`): shown in place of the glyph, the
+    // label, hitbox and press handler stay the button's own.
+    let custom = match action {
+        Delivery::Send => session_view::composer::action_icon::icon(session_view::composer::action_icon::Action::Send, 22.0, 6.0),
+        Delivery::Stop => session_view::composer::action_icon::icon(session_view::composer::action_icon::Action::Stop, 22.0, 6.0),
+        _ => None,
+    };
+    let mark = match custom {
+        Some(img) => img.opacity(if sendable || stop { 1.0 } else { 0.4 }).shrink_by(0.0),
+        None => icon(if stop { &ic::STOP } else if shell { &ic::ARROW_UNDO_DOWN } else { &ic::ARROW_UP }, 16.0).color(ink).shrink_by(0.0),
+    };
     let label = text(action.label()).font(LABEL).color(ink).truncate_fade();
     let submit = if stop { submit.child(mark).child(label) } else { submit.child(label).child(mark) };
     let surface = session_view::composer::submit_id(s, "touch-submit");

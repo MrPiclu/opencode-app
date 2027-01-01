@@ -1,12 +1,15 @@
 //! Tells the web page's sticker layer (`OcDecor` in `apps/web/boot.js`) whether the
-//! new-session wordmark is on screen, so the logo sticker leaves with it.
+//! new-session wordmark is on screen, so the logo sticker leaves with it. Also drives the
+//! custom composer Send / Stop button icons (`session_view::composer::action_icon`): their
+//! animated GIF frames refresh here, and the retained composer submit regions are invalidated
+//! so a new frame or a cleared icon paints there too.
 
 use rune::Tx;
 
 use crate::App;
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn poll(s: &mut App, _tx: &mut Tx) -> bool {
+pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     use std::cell::Cell;
     use wasm_bindgen::{JsCast as _, JsValue};
 
@@ -14,9 +17,21 @@ pub(crate) fn poll(s: &mut App, _tx: &mut Tx) -> bool {
         static LAST: Cell<Option<bool>> = const { Cell::new(None) };
     }
 
+    // Custom Send / Stop icons (image or animated GIF) from `OcDecor`.
+    let action = session_view::composer::action_icon::poll(tx);
+    if action {
+        if let Some(slot) = s.kernel.slots.try_untracked(&crate::view::COMPOSER_EDITOR_REGION) {
+            for region in [&slot.submit_region, &slot.draft_submit_region] {
+                if region.is_mounted() {
+                    tx.invalidate_region(region.token());
+                }
+            }
+        }
+    }
+
     let visible = matches!(*rune::Tracked::untracked(&s.route), crate::Route::Draft(_)) && !s.settings_open();
     if LAST.with(|last| last.replace(Some(visible))) == Some(visible) {
-        return false;
+        return action;
     }
     let win = js_sys::global();
     let state = js_sys::Object::new();
@@ -29,7 +44,7 @@ pub(crate) fn poll(s: &mut App, _tx: &mut Tx) -> bool {
     {
         let _ = render.call0(&decor);
     }
-    false
+    action
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -2,6 +2,7 @@
 //! with internal edge-faded scroll), attachment chips & image paste, prompt history (`history`),
 //! `+` attach button, and instant Send / Stop button with `stop_glyph_swap()`.
 
+pub mod action_icon;
 pub mod attachments;
 mod field_menu;
 mod pills;

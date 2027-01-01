@@ -69,21 +69,34 @@ fn apply_card_surface_in(
 
 #[inline(never)]
 fn submit_button_face(p: &Pal, stop: bool, shell: bool, live: bool) -> El {
-    let glyph = match (stop, shell) {
-        (true, _) => icon(&ic::STOP, 16.0).key("stop-glyph"),
-        (false, true) => icon(&ic::ARROW_UNDO_DOWN, 16.0).key("send-glyph"),
-        (false, false) => icon(&ic::ARROW_UP, 16.0).key("send-glyph"),
-    };
     let label = if stop {
         opencode_i18n::t!("ui.promptInput.stop")
     } else {
         opencode_i18n::t!("ui.promptInput.send")
     };
-    let b = submit_button(p, live).label_static(label).child(
-        glyph
-            .color(submit_ink(p, composer_fill(p), live))
-            .transition(stop_glyph_swap()),
+    let b = submit_button(p, live).label_static(label);
+    // Custom Send / Stop image or animated GIF from the page's `꾸미기` panel (`OcDecor`);
+    // without one the button keeps its own default glyph.
+    let custom = super::action_icon::icon(
+        if stop { super::action_icon::Action::Stop } else { super::action_icon::Action::Send },
+        28.0,
+        6.0,
     );
+    let b = match custom {
+        Some(img) => b.child(img.opacity(if live { 1.0 } else { 0.4 })),
+        None => {
+            let glyph = match (stop, shell) {
+                (true, _) => icon(&ic::STOP, 16.0).key("stop-glyph"),
+                (false, true) => icon(&ic::ARROW_UNDO_DOWN, 16.0).key("send-glyph"),
+                (false, false) => icon(&ic::ARROW_UP, 16.0).key("send-glyph"),
+            };
+            b.child(
+                glyph
+                    .color(submit_ink(p, composer_fill(p), live))
+                    .transition(stop_glyph_swap()),
+            )
+        }
+    };
     // Official `<Tooltip placement="top" inactive={!stopping && disabled}>` and
     // `tabIndex={mode === "normal" ? undefined : -1}` (`editor.tsx:1546-1569`).
     if live {
