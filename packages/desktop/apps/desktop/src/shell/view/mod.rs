@@ -18,6 +18,7 @@ use crate::pickers::Kind;
 
 mod chrome;
 mod composer;
+pub(crate) mod decor;
 mod draft;
 pub(crate) mod draft_location;
 mod header;

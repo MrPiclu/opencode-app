@@ -605,6 +605,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.schedule(stage::REACT_SHELL, "layout_state.poll", |s, now, tx| crate::layout_state::poll(s, now, tx));
     b.schedule(stage::REACT_SHELL, "session.landing", |s, _, tx| s.resolve_landing(tx));
     b.schedule(stage::REACT_SHELL, "splash.poll", |s, _, tx| crate::view::splash::poll(s, tx));
+    b.schedule(stage::REACT_SHELL, "decor.poll", |s, _, tx| crate::view::decor::poll(s, tx));
     // Known/precaution: reads `tab_layout()` and `narrow` settled by `layout_state.poll` -> `narrow.poll`.
     b.schedule(stage::REACT_SHELL, "inbox_model.poll", |s, now, tx| crate::inbox_model::poll(s, now, tx))
         .after("narrow.poll")
