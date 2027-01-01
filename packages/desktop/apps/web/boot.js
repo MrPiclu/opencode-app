@@ -2089,7 +2089,7 @@ window.OcDecor = window.OcDecor || (() => {
     if (p.includes('/settings')) return false;
     if (p.includes('/session/')) return false;
     if (p.includes('/projects') || p.includes('/browse')) return false;
-    return p.includes('/draft') || p.includes('/new');
+    return true;
   }
 
   function readFileAsDataUrl(file, maxPx) {
@@ -2221,7 +2221,7 @@ window.OcDecor = window.OcDecor || (() => {
     if (p) return p;
     p = document.createElement('div');
     p.id = PANEL_ID;
-    p.style.cssText = 'box-sizing:border-box;position:fixed;right:12px;bottom:48px;width:292px;max-width:calc(100vw - 24px);max-height:74vh;overflow-y:auto;overflow-x:hidden;background:rgba(24,24,27,0.96);color:#f4f4f5;border:1px solid rgba(255,255,255,0.14);border-radius:14px;padding:12px;z-index:2147483645;font:12.5px/1.4 -apple-system,BlinkMacSystemFont,sans-serif;box-shadow:0 12px 32px rgba(0,0,0,0.5);backdrop-filter:blur(12px);display:none;';
+    p.style.cssText = 'box-sizing:border-box;position:fixed;right:28px;bottom:48px;width:288px;max-width:calc(100vw - 44px);max-height:74vh;overflow-y:auto;overflow-x:hidden;background:rgba(24,24,27,0.96);color:#f4f4f5;border:1px solid rgba(255,255,255,0.14);border-radius:14px;padding:12px;z-index:2147483645;font:12.5px/1.4 -apple-system,BlinkMacSystemFont,sans-serif;box-shadow:0 12px 32px rgba(0,0,0,0.5);backdrop-filter:blur(12px);display:none;';
     document.body.appendChild(p);
     return p;
   }

@@ -373,6 +373,7 @@ fn lines_inner(host: &dyn SessionMenuHost, t: &Target, plugins: Option<Vec<Line>
             let copy_sub = copy::submenu(host, &t.server, &t.id);
             [
                 item("rename", opencode_i18n::t!("common.rename"), known && !regenerating),
+                item("change-icon", "아이콘 변경", true),
             ]
             .into_iter()
             .chain(extra)
