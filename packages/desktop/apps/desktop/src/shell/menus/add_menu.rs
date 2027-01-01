@@ -550,7 +550,9 @@ pub fn trigger(s: &App, p: &Pal) -> El {
         .radius(6.0)
         .center()
         .focus_inset(p)
-        .child(icon(&icons::PLUS, 16.0).color(if open { p.icon } else { p.icon_muted }))
+        .child(
+            custom_plus_icon().unwrap_or_else(|| icon(&icons::PLUS, 16.0).color(if open { p.icon } else { p.icon_muted }))
+        )
         .on_press(|s: &mut App, tx: &mut Tx| {
             if s.kernel.slots.get(&ADD_MENU).open() { s.close_add_menu(Close::Outside, tx) } else { s.open_add_menu(tx) }
             #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -574,6 +576,78 @@ pub fn trigger(s: &App, p: &Pal) -> El {
             .press(p.pressed);
     }
     shell_hidden(s, b)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn custom_plus_icon() -> Option<El> {
+    use std::cell::RefCell;
+    use wasm_bindgen::{JsCast, JsValue};
+
+    thread_local! {
+        static CACHE: RefCell<(u32, Option<(rune::Pixels, f32, f32)>)> = const { RefCell::new((0, None)) };
+    }
+
+    let win = js_sys::global();
+    let decor = js_sys::Reflect::get(&win, &JsValue::from_str("OcDecor")).ok()?;
+    if !decor.is_object() {
+        return None;
+    }
+    let f = js_sys::Reflect::get(&decor, &JsValue::from_str("getPlusRgba")).ok()?;
+    let func = f.dyn_into::<js_sys::Function>().ok()?;
+    let val = func.call0(&decor).ok()?;
+    if val.is_null() || val.is_undefined() {
+        CACHE.with(|c| {
+            let mut slot = c.borrow_mut();
+            slot.0 = 0;
+            slot.1 = None;
+        });
+        return None;
+    }
+    let version = js_sys::Reflect::get(&val, &JsValue::from_str("version"))
+        .ok()
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0) as u32;
+    let cached = CACHE.with(|c| {
+        let slot = c.borrow();
+        if slot.0 == version && version != 0 {
+            slot.1.clone()
+        } else {
+            None
+        }
+    });
+    if let Some((px, sz, rad)) = cached {
+        return Some(el().size(sz, sz).radius(rad).pixels_fit(&px, rune::SurfaceFit::Fill).a11y_hidden());
+    }
+    let w = js_sys::Reflect::get(&val, &JsValue::from_str("w")).ok()?.as_f64()? as u32;
+    let h = js_sys::Reflect::get(&val, &JsValue::from_str("h")).ok()?.as_f64()? as u32;
+    let size = js_sys::Reflect::get(&val, &JsValue::from_str("size"))
+        .ok()
+        .and_then(|v| v.as_f64())
+        .unwrap_or(20.0)
+        .clamp(14.0, 26.0) as f32;
+    let radius = js_sys::Reflect::get(&val, &JsValue::from_str("radius"))
+        .ok()
+        .and_then(|v| v.as_f64())
+        .unwrap_or(5.0)
+        .clamp(0.0, 14.0) as f32;
+    let rgba_val = js_sys::Reflect::get(&val, &JsValue::from_str("rgba")).ok()?;
+    let arr = rgba_val.dyn_into::<js_sys::Uint8Array>().ok()?;
+    let expected = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+    if w == 0 || h == 0 || arr.length() as usize != expected {
+        return None;
+    }
+    let px = rune::Pixels::from_rgba(w, h, arr.to_vec());
+    CACHE.with(|c| {
+        let mut slot = c.borrow_mut();
+        slot.0 = version;
+        slot.1 = Some((px.clone(), size, radius));
+    });
+    Some(el().size(size, size).radius(radius).pixels_fit(&px, rune::SurfaceFit::Fill).a11y_hidden())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn custom_plus_icon() -> Option<El> {
+    None
 }
 
 /// The + button and the pickers in shell mode: still in their places, faded out over 200 ms

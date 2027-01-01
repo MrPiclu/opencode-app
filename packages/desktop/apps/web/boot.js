@@ -2023,6 +2023,58 @@ window.OcDecor = window.OcDecor || (() => {
 
   let dragMode = false;
   let activeSlot = 'logo';
+  let plusRgbaCache = null;
+  let plusRgbaVersion = 0;
+
+  function refreshPlusRgba() {
+    const st = getSlot('plus');
+    if (!st.url) {
+      plusRgbaCache = null;
+      plusRgbaVersion += 1;
+      return;
+    }
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const W = 64, H = 64;
+        const c = document.createElement('canvas');
+        c.width = W; c.height = H;
+        const ctx = c.getContext('2d');
+        ctx.clearRect(0, 0, W, H);
+        // Center-crop square cover
+        const iw = img.naturalWidth || W, ih = img.naturalHeight || H;
+        const side = Math.min(iw, ih);
+        const sx = (iw - side) / 2, sy = (ih - side) / 2;
+        ctx.drawImage(img, sx, sy, side, side, 0, 0, W, H);
+        const raw = ctx.getImageData(0, 0, W, H).data;
+        plusRgbaVersion += 1;
+        const clampedSize = Math.max(14, Math.min(26, Number(st.size) || 20));
+        const clampedRad = Math.max(0, Math.min(14, Number(st.radius) || 5));
+        plusRgbaCache = {
+          w: W,
+          h: H,
+          rgba: new Uint8Array(raw.buffer.slice(0)),
+          size: clampedSize,
+          radius: clampedRad,
+          version: plusRgbaVersion,
+        };
+      } catch {}
+    };
+    img.src = st.url;
+  }
+
+  function getPlusRgba() {
+    const st = getSlot('plus');
+    if (!st.url) return null;
+    if (!plusRgbaCache) {
+      refreshPlusRgba();
+      return null;
+    }
+    plusRgbaCache.size = Math.max(14, Math.min(26, Number(st.size) || 20));
+    plusRgbaCache.radius = Math.max(0, Math.min(14, Number(st.radius) || 5));
+    return plusRgbaCache;
+  }
 
   function load() {
     try {
@@ -2067,12 +2119,14 @@ window.OcDecor = window.OcDecor || (() => {
     const meta = SLOTS.find(s => s.key === key) || SLOTS[0];
     d[key] = Object.assign({}, meta.def, d[key] || {}, patch);
     save(d);
+    if (key === 'plus') refreshPlusRgba();
     renderLayers();
   }
   function clearSlot(key) {
     const d = load();
     delete d[key];
     save(d);
+    if (key === 'plus') { plusRgbaCache = null; plusRgbaVersion += 1; }
     renderLayers();
   }
 
@@ -2185,6 +2239,11 @@ window.OcDecor = window.OcDecor || (() => {
     for (const slot of SLOTS) {
       const el = ensureStickerEl(slot);
       if (!el) continue;
+      // 'plus' is now rendered natively by Rust inside add_menu::trigger (no fake JS overlay).
+      if (slot.key === 'plus') {
+        el.style.display = 'none';
+        continue;
+      }
       const st = getSlot(slot.key);
       const show = !!st.url && (dragMode || ((!st.homeOnly || onLogo) && !(slot.key === 'plus' && onSettings)));
       if (!show) {
@@ -2377,6 +2436,7 @@ window.OcDecor = window.OcDecor || (() => {
 
   function init() {
     ensureFab();
+    refreshPlusRgba();
     renderLayers();
     hookRoutes();
   }
@@ -2386,6 +2446,8 @@ window.OcDecor = window.OcDecor || (() => {
 
   return {
     open: () => { renderPanel(); buildPanel().style.display = 'block'; },
+    getPlusRgba,
+    refreshPlusRgba,
     toggle,
     renderLayers,
     pickImage,
