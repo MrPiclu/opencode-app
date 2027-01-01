@@ -347,7 +347,7 @@ fn build_show_options(
     let _ = Reflect::set(
         &opts,
         &JsValue::from_str("silent"),
-        &JsValue::from_bool(true),
+        &JsValue::from_bool(false),
     );
     let info_arr = Array::new();
     for (k, v) in pairs {

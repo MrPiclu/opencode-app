@@ -191,6 +191,7 @@ impl App {
             return;
         }
         let typed = !self.composer.text.is_empty();
+        if typed { crate::notifications::request_permission(); }
         rune::marks::mark("send.submit");
         self.record_sent(|s| s.send_prompt(mode, origin, tx));
         rune::marks::mark("send.handled");
