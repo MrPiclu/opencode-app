@@ -102,6 +102,39 @@ pub(crate) fn logo_revision() -> u32 {
     }
 }
 
+/// The page's custom new-session wordmark (`OcDecor` wordmark slot): a rectangular RGBA frame
+/// (current GIF frame, opacity baked in) plus how much of the wordmark box it may fill (`size`
+/// and `height` percentages; 100 fills the box preserving aspect ratio).
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone)]
+pub(crate) struct WordmarkImage {
+    pub pixels: rune::Pixels,
+    pub w: f32,
+    pub h: f32,
+    pub size: f32,
+    pub height: f32,
+}
+
+/// The page's custom wordmark image, if one is set and loaded. Replaces the built-in vector
+/// wordmark in `egg::view::wordmark` on `wasm32` only.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn wordmark_image() -> Option<WordmarkImage> {
+    wordmark_bridge::image()
+}
+
+/// Version of the custom wordmark: bumps on a new image, GIF frame, size/opacity change, or
+/// restore to the built-in wordmark, so the cached `draft` region repaints.
+pub(crate) fn wordmark_revision() -> u32 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        wordmark_bridge::revision()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        0
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 thread_local! {
     /// Screen rect `[x, y, w, h]` (points) of the new-session wordmark box, recorded by
@@ -284,6 +317,159 @@ mod logo {
 }
 
 #[cfg(target_arch = "wasm32")]
+mod wordmark_bridge {
+    use std::cell::{Cell, RefCell};
+    use wasm_bindgen::{JsCast as _, JsValue};
+
+    /// Keyed wake that paces animated custom wordmark GIF frames (`b"wordmrk0"`, even LSB).
+    const WORDMARK_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x776f_7264_6d72_6b30);
+    /// While a decode is running, poll again this soon to pick up the finished frames.
+    const LOADING_POLL_MS: f64 = 150.0;
+
+    thread_local! {
+        static IMAGE: RefCell<Option<super::WordmarkImage>> = const { RefCell::new(None) };
+        static LAST_VERSION: Cell<u32> = const { Cell::new(0) };
+        static REVISION: Cell<u32> = const { Cell::new(0) };
+        static ARMED_DUE: Cell<Option<f64>> = const { Cell::new(None) };
+    }
+
+    fn decor_fn(name: &str) -> Option<(JsValue, js_sys::Function)> {
+        let win = js_sys::global();
+        let decor = js_sys::Reflect::get(&win, &JsValue::from_str("OcDecor")).ok()?;
+        if !decor.is_object() {
+            return None;
+        }
+        let f = js_sys::Reflect::get(&decor, &JsValue::from_str(name)).ok()?;
+        let func = f.dyn_into::<js_sys::Function>().ok()?;
+        Some((decor, func))
+    }
+
+    fn prop_f64(v: &JsValue, name: &str) -> Option<f64> {
+        js_sys::Reflect::get(v, &JsValue::from_str(name)).ok().and_then(|x| x.as_f64())
+    }
+
+    fn prop_bool(v: &JsValue, name: &str) -> bool {
+        js_sys::Reflect::get(v, &JsValue::from_str(name)).ok().and_then(|x| x.as_bool()).unwrap_or(false)
+    }
+
+    struct Meta {
+        version: u32,
+        animated: bool,
+        loading: bool,
+        interval: f64,
+    }
+
+    fn read_meta() -> Option<Meta> {
+        let (decor, f) = decor_fn("getWordmarkMeta")?;
+        let v = f.call0(&decor).ok()?;
+        if v.is_null() || v.is_undefined() {
+            return None;
+        }
+        Some(Meta {
+            version: prop_f64(&v, "version")? as u32,
+            animated: prop_bool(&v, "animated"),
+            loading: prop_bool(&v, "loading"),
+            interval: prop_f64(&v, "interval").unwrap_or(0.0),
+        })
+    }
+
+    fn fetch() -> Option<(super::WordmarkImage, u32)> {
+        let (decor, f) = decor_fn("getWordmarkRgba")?;
+        let val = f.call0(&decor).ok()?;
+        if val.is_null() || val.is_undefined() {
+            return None;
+        }
+        let version = prop_f64(&val, "version").unwrap_or(0.0) as u32;
+        let w = prop_f64(&val, "w")? as u32;
+        let h = prop_f64(&val, "h")? as u32;
+        let rgba = js_sys::Reflect::get(&val, &JsValue::from_str("rgba")).ok()?;
+        let arr = rgba.dyn_into::<js_sys::Uint8Array>().ok()?;
+        let expected = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+        if w == 0 || h == 0 || arr.length() as usize != expected {
+            return None;
+        }
+        let size = prop_f64(&val, "size").unwrap_or(100.0).clamp(20.0, 300.0) as f32;
+        let height = prop_f64(&val, "height").unwrap_or(100.0).clamp(20.0, 300.0) as f32;
+        let px = rune::Pixels::from_rgba(w, h, arr.to_vec());
+        Some((super::WordmarkImage { pixels: px, w: w as f32, h: h as f32, size, height }, version))
+    }
+
+    pub(super) fn image() -> Option<super::WordmarkImage> {
+        IMAGE.with(|c| c.borrow().clone())
+    }
+
+    pub(super) fn revision() -> u32 {
+        REVISION.with(|r| r.get())
+    }
+
+    /// Reads the page's custom wordmark state while the new-session wordmark is on screen.
+    /// Returns true when the image, GIF frame, size or restore changed so the view repaints.
+    pub(super) fn poll(tx: &mut rune::Tx, visible: bool) -> bool {
+        if !visible {
+            if ARMED_DUE.with(|a| a.replace(None)).is_some() {
+                tx.cancel_wake(WORDMARK_WAKE_KEY);
+            }
+            return false;
+        }
+        let now = tx.clock();
+        let mut changed = false;
+        let mut interval_ms: Option<f64> = None;
+        match read_meta() {
+            None => {
+                let had = LAST_VERSION.with(|v| {
+                    let prev = v.replace(0);
+                    IMAGE.with(|c| {
+                        let mut slot = c.borrow_mut();
+                        let some = slot.is_some();
+                        if prev != 0 || some {
+                            *slot = None;
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                });
+                if had {
+                    changed = true;
+                }
+            }
+            Some(m) => {
+                let stale = m.version != LAST_VERSION.with(|v| v.get()) || IMAGE.with(|c| c.borrow().is_none());
+                if stale && let Some((img, version)) = fetch() {
+                    IMAGE.with(|c| *c.borrow_mut() = Some(img));
+                    LAST_VERSION.with(|v| v.set(version));
+                    changed = true;
+                }
+                if m.loading {
+                    interval_ms = Some(LOADING_POLL_MS);
+                } else if m.animated {
+                    let d = m.interval.clamp(16.0, 1000.0);
+                    interval_ms = Some(d);
+                }
+            }
+        }
+        if changed {
+            REVISION.with(|r| r.set(r.get().wrapping_add(1)));
+        }
+        let due = interval_ms.map(|ms| now + ms / 1000.0);
+        let prev = ARMED_DUE.with(|a| a.get());
+        match (due, prev) {
+            (Some(d), Some(p)) if p > now + 0.001 && p <= d + 0.01 => {}
+            (Some(d), _) => {
+                tx.wake_at_key(WORDMARK_WAKE_KEY, d.max(now + 0.008));
+                ARMED_DUE.with(|a| a.set(Some(d)));
+            }
+            (None, Some(_)) => {
+                tx.cancel_wake(WORDMARK_WAKE_KEY);
+                ARMED_DUE.with(|a| a.set(None));
+            }
+            (None, None) => {}
+        }
+        changed
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     use std::cell::Cell;
     use wasm_bindgen::{JsCast as _, JsValue};
@@ -312,6 +498,8 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
 
     // The logo sticker painted natively inside the new-session wordmark (`egg::view::wordmark`).
     let logo_changed = logo::poll(tx, visible);
+    // The custom wordmark image replacing the built-in vector wordmark there.
+    let wordmark_changed = wordmark_bridge::poll(tx, visible);
 
     // Wordmark box on screen (from the last layout pass), so the 꾸미기 drag overlay can anchor
     // the logo sticker onto the same rectangle.
@@ -338,7 +526,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             let _ = render.call0(&decor);
         }
     }
-    action || wallpaper || logo_changed
+    action || wallpaper || logo_changed || wordmark_changed
 }
 
 #[cfg(not(target_arch = "wasm32"))]

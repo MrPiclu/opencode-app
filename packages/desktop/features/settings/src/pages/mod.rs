@@ -69,6 +69,8 @@ pub struct State {
     pub go_usage: go_usage::State,
     /// Settings search in the rail (`search.rs`).
     pub find: crate::search::Find,
+    /// Whether the Settings rail's `패치노트` popover is open.
+    pub patch_notes_open: bool,
     /// Appearance's three font fields, as typed.
     pub fonts: appearance::Fields,
     /// Appearance's theme picker popover with swatches and live preview (`opencode#67752`).

@@ -21,6 +21,8 @@ pub static PROVIDER_TIP: Slot<ProviderTipState> = Slot::new();
 #[derive(Default)]
 pub struct ProviderTipState {
     dismissed_at: Cell<Option<i64>>,
+    /// Whether the hint's `패치노트` popover is open.
+    patch_notes_open: Cell<bool>,
 }
 
 impl ProviderTipState {
@@ -102,7 +104,8 @@ fn render(s: &App, p: &Pal, from_settings: bool, dir: Option<&str>) -> Vec<El> {
         .hover(p.hover)
         .on_press(dismiss)
         .child(icon(&ic::CLOSE, 16.0).color(p.icon_muted));
-    let patch_notes = row()
+    let patch_notes_open = s.kernel.slots.get(&PROVIDER_TIP).patch_notes_open.get();
+    let mut patch_notes = row()
         .key("home-tip-patch-notes")
         .role("button")
         .label_static("패치노트")
@@ -114,15 +117,36 @@ fn render(s: &App, p: &Pal, from_settings: bool, dir: Option<&str>) -> Vec<El> {
         .focus_inset(p)
         .hover(p.hover)
         .on_press(|s: &mut App, tx: &mut Tx| {
-            let menu = opencode_ui::popup::Menu::new("패치노트 (MrPiclu/opencode-app)")
-                .align(rune::Align::End)
-                .gap(4.0)
-                .min_width(280.0)
-                .item(opencode_ui::popup::Item::new("v1", "네이티브 서버 자동 종료 타이머 (OcApp 연동)"))
-                .item(opencode_ui::popup::Item::new("v2", "홈 팁 우측 네이티브 패치노트 메뉴 추가"));
-            opencode_ui::popup::open_drawn(s, menu, "home-tip-patch-notes".to_owned(), tx, |_, _, _| {});
+            tx.instant();
+            let st = s.kernel.slots.get_mut(&PROVIDER_TIP);
+            let next = !st.patch_notes_open.get();
+            st.patch_notes_open.set(next);
         })
         .child(text("패치노트").font(UI).color(p.faint));
+    if patch_notes_open {
+        let surface = opencode_ui::patch_notes::panel::<App>(p, "home-patch-notes-popover")
+            .escape_band(rune::EscapeBand::POPOVER)
+            .on_escape(|s: &mut App, tx: &mut Tx| {
+                tx.instant();
+                s.kernel.slots.get_mut(&PROVIDER_TIP).patch_notes_open.set(false);
+                tx.focus("home-tip-patch-notes", true);
+            });
+        let scrim = el()
+            .key("home-patch-notes-scrim")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .focusable(false)
+            .a11y_hidden()
+            .on_press(|s: &mut App, tx: &mut Tx| {
+                tx.instant();
+                s.kernel.slots.get_mut(&PROVIDER_TIP).patch_notes_open.set(false);
+            });
+        let placed = surface
+            .anchored_fit("home-tip-patch-notes", rune::Side::Top, rune::Align::Center, 8.0)
+            .anchored_round();
+        patch_notes = patch_notes
+            .portal(opencode_ui::portal::POPOVERS, scrim)
+            .portal(opencode_ui::portal::POPOVERS, placed);
+    }
     let hint = row()
         .key("home-tip")
         .h(24.0)

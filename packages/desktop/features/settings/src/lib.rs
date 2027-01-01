@@ -657,6 +657,7 @@ pub fn close_settings(host: &mut dyn SettingsHost) {
         p.shortcuts.capture = pages::shortcuts::Capture::Idle;
         p.models_reveal = pages::models::Reveal::Idle;
         p.console_expanded = false;
+        p.patch_notes_open = false;
     }
     pages::go_usage::close(host);
     if was_open && matches!(host.settings_pages().page, pages::Page::Appearance | pages::Page::Terminal) {
@@ -734,6 +735,10 @@ pub fn settings_key(host: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> 
     }
     if ev.key == Key::Escape {
         tx.instant();
+        if host.settings_pages().patch_notes_open {
+            host.settings_pages_mut().patch_notes_open = false;
+            return true;
+        }
         if matches!(host.settings_pages().page, pages::Page::Project(..)) {
             pages::open_page(host, pages::Page::Projects, tx);
             return true;

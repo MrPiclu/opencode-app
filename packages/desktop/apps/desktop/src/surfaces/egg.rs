@@ -150,8 +150,26 @@ mod web {
             let (stem, weak) = letter_colors(p);
             let (stem, weak) = (stem.alpha(stem.a * 0.16), weak.alpha(weak.a * 0.16));
             let still = logo_at(k, stem, weak).key("wordmark").absolute(at[0], at[1]);
-            let mut boxed =
-                el().key("wordmark-box").w(bw as f32).h(bh as f32).instant_changes().child(still);
+            let (bw32, bh32) = (bw as f32, bh as f32);
+            let mut boxed = el().key("wordmark-box").w(bw32).h(bh32).instant_changes();
+            // A custom wordmark image/GIF (`OcDecor` wordmark slot) replaces the built-in vector
+            // `openCode` logo in place; clearing it restores the vector path immediately.
+            if let Some(wm) = crate::view::decor::wordmark_image() {
+                let allowed_w = (bw32 * wm.size / 100.0).max(1.0);
+                let allowed_h = (bh32 * wm.height / 100.0).max(1.0);
+                let scale = (allowed_w / wm.w.max(1.0)).min(allowed_h / wm.h.max(1.0));
+                let dw = (wm.w * scale).max(1.0);
+                let dh = (wm.h * scale).max(1.0);
+                boxed = boxed.child(
+                    el().key("wordmark-custom")
+                        .absolute((bw32 - dw) / 2.0, (bh32 - dh) / 2.0)
+                        .size(dw, dh)
+                        .pixels_fit(&wm.pixels, rune::SurfaceFit::Fill)
+                        .a11y_hidden(),
+                );
+            } else {
+                boxed = boxed.child(still);
+            }
             // The page's logo sticker (`OcDecor` in boot.js) is painted here, inside the wordmark
             // box: it scales and moves with the logo, sits under popups and menus, and never
             // appears while the page is still booting (no DOM overlay above the canvas).

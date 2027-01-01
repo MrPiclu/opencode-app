@@ -26,6 +26,7 @@ pub mod odometer;
 pub mod one_line;
 pub mod palette;
 pub mod panel_chrome;
+pub mod patch_notes;
 pub mod popover;
 pub mod popup;
 pub mod portal;
