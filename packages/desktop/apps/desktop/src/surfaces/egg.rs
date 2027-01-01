@@ -153,42 +153,116 @@ mod web {
             let (bw32, bh32) = (bw as f32, bh as f32);
             let mut boxed = el().key("wordmark-box").w(bw32).h(bh32).instant_changes();
             // A custom wordmark image/GIF (`OcDecor` wordmark slot) replaces the built-in vector
-            // `openCode` logo in place; clearing it restores the vector path immediately.
+            // `openCode` logo in place; clearing it restores the vector path immediately. Its fit
+            // mode decides how it fills the wordmark box (see `decor::WordmarkFit`).
             if let Some(wm) = crate::view::decor::wordmark_image() {
-                let allowed_w = (bw32 * wm.size / 100.0).max(1.0);
-                let allowed_h = (bh32 * wm.height / 100.0).max(1.0);
-                let scale = (allowed_w / wm.w.max(1.0)).min(allowed_h / wm.h.max(1.0));
-                let dw = (wm.w * scale).max(1.0);
-                let dh = (wm.h * scale).max(1.0);
-                boxed = boxed.child(
-                    el().key("wordmark-custom")
-                        .absolute((bw32 - dw) / 2.0, (bh32 - dh) / 2.0)
-                        .size(dw, dh)
-                        .pixels_fit(&wm.pixels, rune::SurfaceFit::Fill)
-                        .a11y_hidden(),
-                );
+                use crate::view::decor::WordmarkFit;
+                let sw = (wm.size / 100.0).max(0.05);
+                let sh = (wm.height / 100.0).max(0.05);
+                let iw = wm.w.max(1.0);
+                let ih = wm.h.max(1.0);
+                let aw = (bw32 * sw).max(1.0);
+                let ah = (bh32 * sh).max(1.0);
+                match wm.fit {
+                    // 맞춤: scale to fit inside the allowed box, aspect kept.
+                    WordmarkFit::Contain => {
+                        let scale = (aw / iw).min(ah / ih);
+                        let (dw, dh) = ((iw * scale).max(1.0), (ih * scale).max(1.0));
+                        boxed = boxed.child(wordmark_frame(&wm.pixels, (bw32 - dw) / 2.0, (bh32 - dh) / 2.0, dw, dh));
+                    }
+                    // 채우기: fill the allowed box, aspect kept, the overflow cropped to that box.
+                    WordmarkFit::Cover => {
+                        let scale = (aw / iw).max(ah / ih);
+                        let (dw, dh) = ((iw * scale).max(1.0), (ih * scale).max(1.0));
+                        boxed = boxed.child(
+                            el().key("wordmark-custom")
+                                .absolute((bw32 - aw) / 2.0, (bh32 - ah) / 2.0)
+                                .size(aw, ah)
+                                .clip_rounded(0.0)
+                                .child(
+                                    el().key("wordmark-custom-img")
+                                        .absolute((aw - dw) / 2.0, (ah - dh) / 2.0)
+                                        .size(dw, dh)
+                                        .pixels_fit(&wm.pixels, rune::SurfaceFit::Fill)
+                                        .a11y_hidden(),
+                                ),
+                        );
+                    }
+                    // 늘이기: stretch to exactly the allowed box.
+                    WordmarkFit::Fill => {
+                        boxed = boxed.child(wordmark_frame(&wm.pixels, (bw32 - aw) / 2.0, (bh32 - ah) / 2.0, aw, ah));
+                    }
+                    // 원본: centred at the baked frame's own size, scaled by the size percentages.
+                    WordmarkFit::Center => {
+                        let (dw, dh) = ((iw * sw).max(1.0), (ih * sh).max(1.0));
+                        boxed = boxed.child(wordmark_frame(&wm.pixels, (bw32 - dw) / 2.0, (bh32 - dh) / 2.0, dw, dh));
+                    }
+                    // 가로 꽉: the whole box width, height by aspect.
+                    WordmarkFit::Width => {
+                        let dw = aw;
+                        let dh = (aw * ih / iw).max(1.0);
+                        boxed = boxed.child(wordmark_frame(&wm.pixels, (bw32 - dw) / 2.0, (bh32 - dh) / 2.0, dw, dh));
+                    }
+                    // 세로 꽉: the whole box height, width by aspect.
+                    WordmarkFit::Height => {
+                        let dh = ah;
+                        let dw = (ah * iw / ih).max(1.0);
+                        boxed = boxed.child(wordmark_frame(&wm.pixels, (bw32 - dw) / 2.0, (bh32 - dh) / 2.0, dw, dh));
+                    }
+                }
             } else {
                 boxed = boxed.child(still);
             }
-            // The page's logo sticker (`OcDecor` in boot.js) is painted here, inside the wordmark
-            // box: it scales and moves with the logo, sits under popups and menus, and never
-            // appears while the page is still booting (no DOM overlay above the canvas).
-            if let Some(st) = crate::view::decor::logo_sticker() {
-                let cx = (st.x / 100.0) * bw as f32;
-                let cy = (st.y / 100.0) * bh as f32;
-                boxed = boxed.child(
-                    el().key("wordmark-sticker")
-                        .absolute(cx - st.side / 2.0, cy - st.side / 2.0)
-                        .size(st.side, st.side)
-                        .pixels_fit(&st.pixels, rune::SurfaceFit::Fill)
-                        .a11y_hidden(),
-                );
+            // The page's logo stickers (`OcDecor` in boot.js) are painted here, inside the
+            // wordmark box, bottom to top: they scale and move with the logo, sit under popups
+            // and menus, and never appear while the page is still booting (no DOM overlay above
+            // the canvas). The sticker selected in the 꾸미기 panel gets a blue highlight border.
+            if let Some(list) = crate::view::decor::stickers() {
+                let mut sel: Option<(f32, f32, f32)> = None;
+                for st in list.iter() {
+                    let cx = (st.x / 100.0) * bw32;
+                    let cy = (st.y / 100.0) * bh32;
+                    let (sx, sy) = (cx - st.side / 2.0, cy - st.side / 2.0);
+                    if st.selected {
+                        sel = Some((sx, sy, st.side));
+                    }
+                    boxed = boxed.child(
+                        el().key(format!("wordmark-sticker-{}", st.id))
+                            .absolute(sx, sy)
+                            .size(st.side, st.side)
+                            .pixels_fit(st.pixels.as_ref(), rune::SurfaceFit::Fill)
+                            .a11y_hidden(),
+                    );
+                }
+                // The selected sticker's highlight (only while the 꾸미기 panel is open or drag
+                // mode is on): a blue border drawn after every sticker, so it stays visible
+                // even over an opaque square image.
+                if let Some((sx, sy, side)) = sel {
+                    let highlight = rune::color::hex("#60a5fa").unwrap_or(rune::Color::BLACK);
+                    boxed = boxed.child(
+                        el().key("wordmark-sticker-highlight")
+                            .absolute(sx - 2.0, sy - 2.0)
+                            .size(side + 4.0, side + 4.0)
+                            .radius(6.0)
+                            .border(2.0, highlight)
+                            .a11y_hidden(),
+                    );
+                }
             }
-            // Report the wordmark box to the page (from the previous layout pass) so the 꾸미기
-            // panel's drag overlay anchors to the same rectangle.
-            let rect = rune::memo::layout_with("wordmark-box", |r| [r[0], r[1], r[2], r[3]]);
+            // Report the wordmark box to the page (from the previous layout pass) so the sticker
+            // hit pad anchors to the same rectangle in CSS pixels.
+            let rect = rune::memo::window_layout_with("wordmark-box", |r| [r[0], r[1], r[2], r[3]]);
             crate::view::decor::set_wordmark_rect(rect);
             row().key("wordmark-row").w_full().justify_center().child(boxed)
+        }
+
+        /// A baked custom-wordmark frame drawn at `(x, y)` with `w × h` points.
+        fn wordmark_frame(px: &rune::Pixels, x: f32, y: f32, w: f32, h: f32) -> El {
+            el().key("wordmark-custom")
+                .absolute(x, y)
+                .size(w, h)
+                .pixels_fit(px, rune::SurfaceFit::Fill)
+                .a11y_hidden()
         }
 
         fn logo_at(k: f32, stem: rune::Color, weak: rune::Color) -> El {

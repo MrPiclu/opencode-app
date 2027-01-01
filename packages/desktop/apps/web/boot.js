@@ -2353,8 +2353,8 @@ window.OcDecor = window.OcDecor || (() => {
   const FAB_ID = 'oc-decor-fab';
   const DRAG_HINT_ID = 'oc-decor-drag-hint';
   const SLOTS = [
-    { key: 'logo', label: '로고 스티커 (새 세션 로고 위)', def: { x: 50, y: 31, size: 56, rot: 0, alpha: 1, radius: 0, homeOnly: true } },
-    { key: 'wordmark', label: 'openCode 워드마크 로고 교체', def: { url: '', size: 100, height: 100, alpha: 1 } },
+    { key: 'logo', label: '로고 스티커 (여러 개 · 새 세션 로고 위)', def: { x: 50, y: 31, size: 56, rot: 0, alpha: 1, radius: 0, homeOnly: true } },
+    { key: 'wordmark', label: 'openCode 워드마크 로고 교체', def: { url: '', fit: 'contain', size: 100, height: 100, alpha: 1 } },
     { key: 'plus', label: '프롬프트 + 버튼 이미지', def: { x: 18, y: 55, size: 28, rot: 0, alpha: 1, radius: 8, homeOnly: false } },
     { key: 'send', label: '보내기 버튼 (Send)', def: { x: 50, y: 50, size: 28, rot: 0, alpha: 1, radius: 6, homeOnly: false }, native: true },
     { key: 'stop', label: '정지 · 대기 중 버튼 (Stop)', def: { x: 50, y: 50, size: 28, rot: 0, alpha: 1, radius: 6, homeOnly: false }, native: true },
@@ -2362,8 +2362,24 @@ window.OcDecor = window.OcDecor || (() => {
 
   let dragMode = false;
   let activeSlot = 'logo';
+  let panelOpen = false;
   let plusRgbaCache = null;
   let plusRgbaVersion = 0;
+
+  // ── Multi-sticker state (the `logo` slot) ──
+  // Sticker records live in localStorage under `stickers` (index 0 = bottom, last = top). An
+  // existing single `logo` slot is migrated to `stickers[0]` on first load. Each record's GIF
+  // frames and compose cache live in `stickerStates` keyed by the record's id.
+  const STICKER_DEFAULTS = { x: 50, y: 31, size: 56, rot: 0, alpha: 1, radius: 0, homeOnly: true };
+  const FIT_MODES = ['contain', 'cover', 'fill', 'center', 'width', 'height'];
+  let stickerStates = new Map();
+  let stickersVersion = 1;
+  let selectedStickerId = '';
+  let padDrag = null;
+  // In-memory mirror of the saved sticker records: the slide/pointer-move path updates this
+  // without re-parsing localStorage, and a drag flushes the write once when the finger lifts.
+  let stickerCache = null;
+  let stickerDirty = false;
 
   function refreshPlusRgba() {
     const st = getSlot('plus');
@@ -2422,15 +2438,17 @@ window.OcDecor = window.OcDecor || (() => {
   const LOGO_SIZE = 128;
   const WORDMARK_MAX_W = 512;
   const WORDMARK_MAX_H = 256;
-  const actionStates = { send: newActionState(), stop: newActionState(), logo: newActionState(), wordmark: newActionState() };
+  const actionStates = { send: newActionState('send'), stop: newActionState('stop'), wordmark: newActionState('wordmark') };
   let actionCanvas = null;
   let logoCanvas = null;
+  let logoComposeCanvas = null;
   let wordmarkCanvas = null;
   let wordmarkAlphaSig = '';
   let wordmarkAlphaOut = null;
 
-  function newActionState() {
+  function newActionState(kind) {
     return {
+      kind: kind || '',
       targetUrl: '', loading: false, frames: null, durations: null, totalMs: 0,
       animated: false, fallbackImg: null, frameIndex: 0, version: 0,
       startedAt: 0, token: 0, failed: '', frameW: 0, frameH: 0,
@@ -2546,17 +2564,15 @@ window.OcDecor = window.OcDecor || (() => {
     } catch {}
   }
 
-  function syncAction(kind, now) {
-    const st = actionStates[kind];
+  function syncState(st, now) {
     if (!st || !st.frames) return st;
-    if (st.fallbackImg) { sampleActionFallback(st, kind); return st; }
+    if (st.fallbackImg) { sampleActionFallback(st, st.kind || 'send'); return st; }
     const idx = actionFrameAt(st, now);
     if (idx !== st.frameIndex) { st.frameIndex = idx; st.version += 1; }
     return st;
   }
 
-  function resetAction(kind) {
-    const st = actionStates[kind];
+  function resetState(st) {
     st.token += 1;
     st.targetUrl = '';
     st.loading = false;
@@ -2572,8 +2588,7 @@ window.OcDecor = window.OcDecor || (() => {
     st.version += 1;
   }
 
-  async function loadAction(kind) {
-    const st = actionStates[kind];
+  async function loadState(st, kind) {
     const url = st.targetUrl || '';
     if (!url) return;
     const token = st.token;
@@ -2662,9 +2677,9 @@ window.OcDecor = window.OcDecor || (() => {
     if ((st.targetUrl || '') === url) {
       if (!url || st.loading || st.frames) return;
     }
-    resetAction(kind);
+    resetState(st);
     st.targetUrl = url;
-    if (url) loadAction(kind);
+    if (url) loadState(st, kind);
     else pokeWake();
   }
 
@@ -2672,11 +2687,11 @@ window.OcDecor = window.OcDecor || (() => {
     const st = actionStates[kind];
     if (!st || !st.targetUrl) return null;
     if (!st.frames) {
-      if (!st.loading && st.failed !== st.targetUrl) loadAction(kind);
+      if (!st.loading && st.failed !== st.targetUrl) loadState(st, kind);
       return { version: st.version, animated: false, loading: !!st.loading, interval: 0 };
     }
     const now = performance.now();
-    syncAction(kind, now);
+    syncState(st, now);
     return { version: st.version, animated: !!st.animated, loading: false, interval: actionNextDelay(st, now) };
   }
 
@@ -2684,7 +2699,7 @@ window.OcDecor = window.OcDecor || (() => {
     const st = actionStates[kind];
     if (!st || !st.targetUrl || !st.frames) return null;
     const now = performance.now();
-    syncAction(kind, now);
+    syncState(st, now);
     const idx = st.frameIndex >= 0 && st.frameIndex < st.frames.length ? st.frameIndex : 0;
     return {
       w: ACTION_SIZE, h: ACTION_SIZE,
@@ -2696,52 +2711,167 @@ window.OcDecor = window.OcDecor || (() => {
     };
   }
 
-  // ── Logo sticker (painted natively by Rust inside the new-session wordmark) ──
-  // Rust polls getLogoMeta() and reads getLogoRgba(); the square RGBA has the current GIF frame
-  // with size / rotation / rounded corners / opacity baked in, so the sticker lives at the real
-  // logo layer (never above popups, never on the loading screen) and moves with the wordmark.
-  let logoComposeSig = '';
-  let logoComposeOut = null;
-
-  function getLogoMeta() {
-    const st = actionStates.logo;
-    if (!st || !st.targetUrl) return null;
-    if (!st.frames) {
-      if (!st.loading && st.failed !== st.targetUrl) loadAction('logo');
-      return { version: st.version, animated: false, loading: !!st.loading, interval: 0 };
-    }
-    const now = performance.now();
-    syncAction('logo', now);
-    return { version: st.version, animated: !!st.animated, loading: false, interval: actionNextDelay(st, now) };
+  // ── Logo stickers (multi; painted natively by Rust inside the new-session wordmark) ──
+  // Rust polls getStickersMeta() and reads getStickerRgba(index) for each sticker whose per-item
+  // version changed. Every RGBA is a 128×128 square with the current GIF frame and that sticker's
+  // size / rotation / rounded corners / opacity baked in, so all stickers live at the real logo
+  // layer (never above popups, never on the loading screen) and move with the wordmark.
+  function newStickerId() {
+    return 's' + Date.now().toString(36) + Math.floor(Math.random() * 1679616).toString(36);
   }
 
-  function getLogoRgba() {
-    const st = actionStates.logo;
-    if (!st || !st.targetUrl || !st.frames) return null;
+  function getStickerRecords() {
+    if (!stickerCache) {
+      const d = load();
+      let list = Array.isArray(d.stickers) ? d.stickers.filter(s => s && typeof s === 'object' && s.id) : null;
+      if (!list) {
+        // One-time migration: the earlier single `logo` sticker slot becomes `stickers[0]`.
+        list = [];
+        const legacy = d.logo;
+        if (legacy && typeof legacy === 'object' && legacy.url) {
+          list.push(Object.assign({}, STICKER_DEFAULTS, legacy, { id: newStickerId() }));
+        }
+        d.stickers = list;
+        delete d.logo;
+        save(d);
+      } else if (d.logo) {
+        delete d.logo;
+        save(d);
+      }
+      stickerCache = list.map(s => Object.assign({}, STICKER_DEFAULTS, s));
+    }
+    return stickerCache.map(s => Object.assign({}, s));
+  }
+
+  function saveStickerRecords(list) {
+    stickerCache = list.map(s => Object.assign({}, s));
+    stickerDirty = false;
+    const d = load();
+    d.stickers = list;
+    delete d.logo;
+    save(d);
+  }
+
+  function flushStickerSave() {
+    if (!stickerDirty || !stickerCache) return;
+    stickerDirty = false;
+    const d = load();
+    d.stickers = stickerCache;
+    delete d.logo;
+    save(d);
+  }
+
+  function bumpStickers() {
+    stickersVersion = (stickersVersion + 1) >>> 0;
+    if (stickersVersion === 0) stickersVersion = 1;
+  }
+
+  function setStickerUrl(st, url) {
+    resetState(st);
+    st.targetUrl = url || '';
+    if (st.targetUrl) loadState(st, 'logo');
+    else pokeWake();
+  }
+
+  // Makes `stickerStates` match the saved records (create decoders for new ids, drop deleted
+  // ones, reload when the image URL changed) and validates the current selection.
+  function ensureStickerStates() {
+    const recs = getStickerRecords();
+    const alive = new Set(recs.map(r => r.id));
+    for (const id of Array.from(stickerStates.keys())) {
+      if (!alive.has(id)) {
+        const st = stickerStates.get(id);
+        if (st) st.token += 1;
+        stickerStates.delete(id);
+      }
+    }
+    for (const rec of recs) {
+      let st = stickerStates.get(rec.id);
+      if (!st) {
+        st = newActionState('logo');
+        st.id = rec.id;
+        st.composeSig = '';
+        st.composeOut = null;
+        stickerStates.set(rec.id, st);
+      }
+      const url = rec.url || '';
+      if ((st.targetUrl || '') !== url) setStickerUrl(st, url);
+    }
+    if (selectedStickerId && !alive.has(selectedStickerId)) selectedStickerId = '';
+    return recs;
+  }
+
+  // The blue selection highlight is only drawn while the 꾸미기 panel is open on the sticker tab
+  // (or while position dragging is on), never on the bare logo screen.
+  function stickersHighlightOn() {
+    return dragMode || (panelOpen && activeSlot === 'logo');
+  }
+
+  function getStickersMeta() {
+    const recs = ensureStickerStates();
+    if (!recs.length) return null;
     const now = performance.now();
-    syncAction('logo', now);
+    let loading = false, animated = false, intervalMs = 0;
+    const items = [];
+    for (const rec of recs) {
+      const st = stickerStates.get(rec.id);
+      if (!st) continue;
+      if (!st.frames) {
+        if (!st.loading && st.failed !== st.targetUrl && st.targetUrl) loadState(st, 'logo');
+        if (st.loading) loading = true;
+        items.push({ id: rec.id, version: st.version, ok: false });
+        continue;
+      }
+      syncState(st, now);
+      if (st.animated) {
+        animated = true;
+        const d = actionNextDelay(st, now);
+        if (d > 0) intervalMs = intervalMs > 0 ? Math.min(intervalMs, d) : d;
+      }
+      items.push({ id: rec.id, version: st.version, ok: true });
+    }
+    return {
+      version: stickersVersion,
+      items,
+      loading,
+      animated,
+      interval: intervalMs,
+      selectedId: selectedStickerId || '',
+      highlight: stickersHighlightOn(),
+    };
+  }
+
+  function getStickerRgba(index) {
+    const recs = ensureStickerStates();
+    const rec = recs[index];
+    if (!rec) return null;
+    const st = stickerStates.get(rec.id);
+    if (!st || !st.frames) return null;
+    const now = performance.now();
+    syncState(st, now);
     const S = LOGO_SIZE;
-    const cur = getSlot('logo');
     const idx = st.frameIndex >= 0 && st.frameIndex < st.frames.length ? st.frameIndex : 0;
     const frame = st.frames[idx];
-    const size = Math.max(14, Math.min(220, Number(cur.size) || 56));
-    const rot = Math.max(-45, Math.min(45, Number(cur.rot) || 0));
-    const alpha = Math.max(0.1, Math.min(1, Number(cur.alpha) || 1));
-    const radius = Math.max(0, Math.min(60, Number(cur.radius) || 0));
-    const x = Math.max(0, Math.min(100, Number(cur.x)));
-    const y = Math.max(0, Math.min(100, Number(cur.y)));
+    const size = Math.max(14, Math.min(220, Number(rec.size) || 56));
+    const rot = Math.max(-45, Math.min(45, Number(rec.rot) || 0));
+    const alpha = Math.max(0.1, Math.min(1, Number(rec.alpha) || 1));
+    const radius = Math.max(0, Math.min(60, Number(rec.radius) || 0));
+    const xr = Number(rec.x), yr = Number(rec.y);
+    const x = isFinite(xr) ? Math.max(0, Math.min(100, xr)) : 50;
+    const y = isFinite(yr) ? Math.max(0, Math.min(100, yr)) : 31;
     const rad = (rot * Math.PI) / 180;
     const cs = Math.abs(Math.cos(rad)) + Math.abs(Math.sin(rad));
     const side = size * cs;
     const sig = st.version + '|' + idx + '|' + size + '|' + rot + '|' + alpha + '|' + radius;
-    if (logoComposeSig !== sig || !logoComposeOut) {
+    if (st.composeSig !== sig || !st.composeOut) {
       if (!logoCanvas) logoCanvas = document.createElement('canvas');
       const c = logoCanvas;
       c.width = S; c.height = S;
       const ctx = c.getContext('2d', { willReadFrequently: true });
       ctx.clearRect(0, 0, S, S);
       const inner = S / cs;
-      const src = document.createElement('canvas');
+      if (!logoComposeCanvas) logoComposeCanvas = document.createElement('canvas');
+      const src = logoComposeCanvas;
       src.width = S; src.height = S;
       src.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(frame), S, S), 0, 0);
       ctx.save();
@@ -2761,19 +2891,124 @@ window.OcDecor = window.OcDecor || (() => {
       if (alpha < 0.999) {
         for (let i = 3; i < out.length; i += 4) out[i] = Math.round(out[i] * alpha);
       }
-      logoComposeSig = sig;
-      logoComposeOut = out;
+      st.composeSig = sig;
+      st.composeOut = out;
     }
     return {
       w: S, h: S,
-      rgba: logoComposeOut,
+      rgba: st.composeOut,
       side,
-      x: isFinite(x) ? x : 50,
-      y: isFinite(y) ? y : 31,
+      x,
+      y,
       version: st.version,
       animated: !!st.animated,
       interval: actionNextDelay(st, now),
     };
+  }
+
+  function selectSticker(id) {
+    id = id || '';
+    if (selectedStickerId === id) return;
+    selectedStickerId = id;
+    bumpStickers();
+    pokeWake();
+  }
+
+  function updateSticker(id, patch, opts) {
+    const recs = getStickerRecords();
+    const i = recs.findIndex(r => r.id === id);
+    if (i < 0) return;
+    recs[i] = Object.assign({}, recs[i], patch);
+    if (opts && opts.silent) {
+      // Dragging: keep it in memory and write localStorage once when the finger lifts.
+      stickerCache = recs;
+      stickerDirty = true;
+    } else {
+      saveStickerRecords(recs);
+    }
+    const st = stickerStates.get(id);
+    if (st) st.version += 1;
+    bumpStickers();
+    pokeWake();
+    if (!(opts && opts.silent)) renderLayers();
+  }
+
+  function deleteSticker(id) {
+    let recs = getStickerRecords();
+    const i = recs.findIndex(r => r.id === id);
+    if (i < 0) return;
+    recs.splice(i, 1);
+    saveStickerRecords(recs);
+    const st = stickerStates.get(id);
+    if (st) { st.token += 1; stickerStates.delete(id); }
+    if (selectedStickerId === id) selectedStickerId = recs.length ? recs[Math.min(i, recs.length - 1)].id : '';
+    bumpStickers();
+    pokeWake();
+    renderLayers();
+  }
+
+  // dir -1: one layer toward the back (painted earlier), +1: toward the front (on top).
+  function moveSticker(id, dir) {
+    const recs = getStickerRecords();
+    const i = recs.findIndex(r => r.id === id);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= recs.length) return;
+    const tmp = recs[i];
+    recs[i] = recs[j];
+    recs[j] = tmp;
+    saveStickerRecords(recs);
+    bumpStickers();
+    pokeWake();
+    renderLayers();
+  }
+
+  // Picks the topmost sticker when the sticker tab opens with nothing selected, so the sliders
+  // always have a target. (An explicit deselect by tapping empty space stays deselected.)
+  function autoSelectTopSticker() {
+    const recs = ensureStickerStates();
+    if (recs.length && !recs.some(r => r.id === selectedStickerId)) {
+      selectedStickerId = recs[recs.length - 1].id;
+      bumpStickers();
+      pokeWake();
+    }
+  }
+
+  function pickStickers() {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = 'image/*,image/gif';
+    inp.multiple = true;
+    inp.onchange = async () => {
+      const files = Array.from(inp.files || []);
+      if (!files.length) return;
+      const recs = getStickerRecords();
+      let firstId = '';
+      for (const f of files) {
+        const url = await readFileAsDataUrl(f, 512);
+        if (!url) continue;
+        const k = recs.length;
+        // First sticker starts centred; later ones cascade slightly so each is visible.
+        const dx = k === 0 ? 0 : (((k - 1) % 5) - 2) * 10;
+        const dy = k === 0 ? 0 : (((Math.floor((k - 1) / 5)) % 3) - 1) * 10;
+        const id = newStickerId();
+        recs.push(Object.assign({}, STICKER_DEFAULTS, {
+          id,
+          url,
+          x: Math.max(0, Math.min(100, 50 + dx)),
+          y: Math.max(0, Math.min(100, 31 + dy)),
+        }));
+        if (!firstId) firstId = id;
+      }
+      if (!firstId) return;
+      saveStickerRecords(recs);
+      ensureStickerStates();
+      selectedStickerId = firstId;
+      bumpStickers();
+      pokeWake();
+      renderLayers();
+      renderPanel();
+    };
+    inp.click();
   }
 
   // ── Custom wordmark (replaces the built-in openCode wordmark; painted natively by Rust) ──
@@ -2783,11 +3018,11 @@ window.OcDecor = window.OcDecor || (() => {
     const st = actionStates.wordmark;
     if (!st || !st.targetUrl) return null;
     if (!st.frames) {
-      if (!st.loading && st.failed !== st.targetUrl) loadAction('wordmark');
+      if (!st.loading && st.failed !== st.targetUrl) loadState(st, 'wordmark');
       return { version: st.version, animated: false, loading: !!st.loading, interval: 0 };
     }
     const now = performance.now();
-    syncAction('wordmark', now);
+    syncState(st, now);
     return { version: st.version, animated: !!st.animated, loading: false, interval: actionNextDelay(st, now) };
   }
 
@@ -2795,7 +3030,7 @@ window.OcDecor = window.OcDecor || (() => {
     const st = actionStates.wordmark;
     if (!st || !st.targetUrl || !st.frames || !st.frameW || !st.frameH) return null;
     const now = performance.now();
-    syncAction('wordmark', now);
+    syncState(st, now);
     const cur = getSlot('wordmark');
     const idx = st.frameIndex >= 0 && st.frameIndex < st.frames.length ? st.frameIndex : 0;
     const frame = st.frames[idx];
@@ -2813,10 +3048,11 @@ window.OcDecor = window.OcDecor || (() => {
     }
     const size = Math.max(20, Math.min(300, Number(cur.size) || 100));
     const height = Math.max(20, Math.min(300, Number(cur.height) || 100));
+    const fit = FIT_MODES.includes(cur.fit) ? cur.fit : 'contain';
     return {
       w: st.frameW, h: st.frameH,
       rgba: out,
-      size, height,
+      size, height, fit,
       version: st.version,
       animated: !!st.animated,
       interval: actionNextDelay(st, now),
@@ -2846,7 +3082,10 @@ window.OcDecor = window.OcDecor || (() => {
     if (!on) {
       const p = document.getElementById(PANEL_ID);
       if (p) p.style.display = 'none';
+      panelOpen = false;
       dragMode = false;
+      bumpStickers();
+      pokeWake();
       renderLayers();
     }
   }
@@ -2867,7 +3106,6 @@ window.OcDecor = window.OcDecor || (() => {
     d[key] = Object.assign({}, meta.def, d[key] || {}, patch);
     save(d);
     if (key === 'plus') refreshPlusRgba();
-    if (key === 'logo') actionStates.logo.version += 1;
     if (key === 'wordmark') actionStates.wordmark.version += 1;
     if (actionStates[key]) setActionUrl(key, getSlot(key).url);
     pokeWake();
@@ -2880,6 +3118,17 @@ window.OcDecor = window.OcDecor || (() => {
     if (key === 'plus') { plusRgbaCache = null; plusRgbaVersion += 1; }
     if (key === 'wordmark') { wordmarkAlphaSig = ''; wordmarkAlphaOut = null; }
     if (actionStates[key]) setActionUrl(key, '');
+    pokeWake();
+    renderLayers();
+  }
+
+  // Clears every logo sticker (the old single-slot `초기화`).
+  function clearAllStickers() {
+    for (const st of stickerStates.values()) st.token += 1;
+    stickerStates = new Map();
+    saveStickerRecords([]);
+    selectedStickerId = '';
+    bumpStickers();
     pokeWake();
     renderLayers();
   }
@@ -2947,19 +3196,16 @@ window.OcDecor = window.OcDecor || (() => {
     inp.click();
   }
 
+  // Generic DOM element for the remaining legacy slots (never the logo stickers: those are only
+  // ever painted natively by Rust inside the wordmark, so no duplicate <img> can appear).
   function ensureStickerEl(slot) {
     const id = 'oc-decor-el-' + slot.key;
-    const isLogo = slot.key === 'logo';
     let el = document.getElementById(id);
     if (!el && document.body) {
-      // The logo slot's element is only an invisible drag pad: the sticker is painted natively
-      // by Rust inside the new-session wordmark, so a DOM <img> would show a second sticker.
-      el = document.createElement(isLogo ? 'div' : 'img');
+      el = document.createElement('img');
       el.id = id;
-      if (!isLogo) {
-        el.alt = slot.key;
-        el.draggable = false;
-      }
+      el.alt = slot.key;
+      el.draggable = false;
       el.style.cssText = 'position:fixed;transform-origin:center center;object-fit:contain;z-index:2147483641;user-select:none;-webkit-user-select:none;touch-action:none;';
       let dragging = false, startX = 0, startY = 0, baseX = 0, baseY = 0;
       el.addEventListener('pointerdown', (e) => {
@@ -2975,9 +3221,8 @@ window.OcDecor = window.OcDecor || (() => {
       });
       el.addEventListener('pointermove', (e) => {
         if (!dragging || !dragMode) return;
-        const wm = (slot.key === 'logo' && typeof window.OcWordmarkState === 'object' && window.OcWordmarkState !== null) ? window.OcWordmarkState : null;
-        const boxW = (wm && wm.w > 0) ? wm.w : Math.max(1, window.innerWidth);
-        const boxH = (wm && wm.h > 0) ? wm.h : Math.max(1, window.innerHeight);
+        const boxW = Math.max(1, window.innerWidth);
+        const boxH = Math.max(1, window.innerHeight);
         const dx = ((e.clientX - startX) / boxW) * 100;
         const dy = ((e.clientY - startY) / boxH) * 100;
         const nx = Math.max(0, Math.min(100, +(baseX + dx).toFixed(2)));
@@ -2993,51 +3238,195 @@ window.OcDecor = window.OcDecor || (() => {
     return el;
   }
 
+  // ── Sticker hit pad (transparent, native stickers only) ──
+  // Every sticker's on-screen square is known here: the wordmark box comes from
+  // window.OcWordmarkState (window layout [x, y, w, h] in CSS px) and each sticker's centre is
+  // (x%, y%) inside it with side = size × rotation bounding factor. A tap hit-tests the stickers
+  // from the topmost down (no layout coordinates needed from Rust beyond the wordmark box) and
+  // selects it; dragging moves only the selected sticker. Nothing is ever drawn in this layer.
+  function stickerLayout() {
+    const wm = (typeof window.OcWordmarkState === 'object' && window.OcWordmarkState !== null) ? window.OcWordmarkState : null;
+    if (!wm || !(Number(wm.w) > 0) || !(Number(wm.h) > 0)) return null;
+    const recs = getStickerRecords();
+    const items = [];
+    for (const rec of recs) {
+      const size = Math.max(14, Math.min(220, Number(rec.size) || 56));
+      const rot = Math.max(-45, Math.min(45, Number(rec.rot) || 0));
+      const rad = (rot * Math.PI) / 180;
+      const cs = Math.abs(Math.cos(rad)) + Math.abs(Math.sin(rad));
+      const side = size * cs;
+      const xr = Number(rec.x), yr = Number(rec.y);
+      const xp = isFinite(xr) ? Math.max(0, Math.min(100, xr)) : 50;
+      const yp = isFinite(yr) ? Math.max(0, Math.min(100, yr)) : 31;
+      items.push({
+        id: rec.id,
+        cx: Number(wm.x) + (xp / 100) * Number(wm.w),
+        cy: Number(wm.y) + (yp / 100) * Number(wm.h),
+        half: side / 2,
+      });
+    }
+    return { wm, items };
+  }
+
+  function hitSticker(px, py) {
+    const lay = stickerLayout();
+    if (!lay) return null;
+    for (let i = lay.items.length - 1; i >= 0; i--) {
+      const it = lay.items[i];
+      const h = Math.max(it.half, 12) + 2;
+      if (px >= it.cx - h && px <= it.cx + h && py >= it.cy - h && py <= it.cy + h) return it.id;
+    }
+    return null;
+  }
+
+  function ensureStickerPad() {
+    const id = 'oc-decor-el-logo';
+    let el = document.getElementById(id);
+    if (!el && document.body) {
+      el = document.createElement('div');
+      el.id = id;
+      el.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;z-index:2147483641;background:transparent;display:none;user-select:none;-webkit-user-select:none;touch-action:none;';
+      el.addEventListener('pointerdown', (e) => {
+        const wm = (typeof window.OcWordmarkState === 'object' && window.OcWordmarkState !== null) ? window.OcWordmarkState : null;
+        if (!wm || !(Number(wm.w) > 0) || !(Number(wm.h) > 0)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const hit = hitSticker(e.clientX, e.clientY);
+        let target = hit;
+        if (hit) {
+          if (selectedStickerId !== hit) {
+            selectedStickerId = hit;
+            bumpStickers();
+            pokeWake();
+          }
+          if (panelOpen && activeSlot === 'logo') renderPanel();
+        } else if (dragMode) {
+          // Drag mode: dragging anywhere moves the selected sticker (or the topmost one).
+          const recs = getStickerRecords();
+          if (!recs.some(r => r.id === selectedStickerId)) selectedStickerId = recs.length ? recs[recs.length - 1].id : '';
+          target = selectedStickerId || null;
+          bumpStickers();
+          pokeWake();
+        } else if (selectedStickerId) {
+          // Tapping empty space clears the selection (and with it the highlight).
+          selectedStickerId = '';
+          bumpStickers();
+          pokeWake();
+          if (panelOpen) renderPanel();
+        }
+        if (!target) { padDrag = null; return; }
+        const rec = getStickerRecords().find(r => r.id === target);
+        if (!rec) { padDrag = null; return; }
+        padDrag = {
+          id: target,
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          baseX: Number(rec.x),
+          baseY: Number(rec.y),
+          boxW: Math.max(1, Number(wm.w)),
+          boxH: Math.max(1, Number(wm.h)),
+          moved: false,
+        };
+        try { el.setPointerCapture(e.pointerId); } catch {}
+        el.style.cursor = 'grabbing';
+      });
+      el.addEventListener('pointermove', (e) => {
+        if (!padDrag || e.pointerId !== padDrag.pointerId) return;
+        if (!padDrag.moved && Math.abs(e.clientX - padDrag.startX) < 2 && Math.abs(e.clientY - padDrag.startY) < 2) return;
+        padDrag.moved = true;
+        const dx = ((e.clientX - padDrag.startX) / padDrag.boxW) * 100;
+        const dy = ((e.clientY - padDrag.startY) / padDrag.boxH) * 100;
+        const nx = Math.max(0, Math.min(100, +(padDrag.baseX + dx).toFixed(2)));
+        const ny = Math.max(0, Math.min(100, +(padDrag.baseY + dy).toFixed(2)));
+        updateSticker(padDrag.id, { x: nx, y: ny }, { silent: true });
+        e.preventDefault();
+      });
+      const end = (e) => {
+        if (!padDrag) return;
+        if (e && e.pointerId !== undefined && e.pointerId !== padDrag.pointerId) return;
+        const moved = padDrag.moved;
+        padDrag = null;
+        el.style.cursor = 'grab';
+        flushStickerSave();
+        renderLayers();
+        if (moved && panelOpen && activeSlot === 'logo') renderPanel();
+      };
+      el.addEventListener('pointerup', end);
+      el.addEventListener('pointercancel', end);
+      document.body.appendChild(el);
+    }
+    return el;
+  }
+
   function ensureDragHint() {
     if (!document.body) return null;
     let h = document.getElementById(DRAG_HINT_ID);
     if (!h) {
       h = document.createElement('div');
       h.id = DRAG_HINT_ID;
-      h.textContent = '화면 아무 곳이나 드래그해서 스티커 이동';
+      h.textContent = '스티커를 탭해 선택하고 그대로 끌어 이동';
       h.style.cssText = 'position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:2147483643;pointer-events:none;background:rgba(24,24,27,0.92);color:#f4f4f5;border:1px solid rgba(255,255,255,0.18);border-radius:999px;padding:6px 12px;font:600 12px/1.3 -apple-system,BlinkMacSystemFont,sans-serif;white-space:nowrap;max-width:calc(100vw - 24px);overflow:hidden;text-overflow:ellipsis;box-shadow:0 6px 20px rgba(0,0,0,0.4);display:none;';
       document.body.appendChild(h);
     }
     return h;
   }
 
+  // Returns 'none' | 'select' | 'drag' for the current sticker hit pad.
+  function updateStickerPad() {
+    const pad = ensureStickerPad();
+    if (!pad) return 'none';
+    if (padDrag) return 'drag';
+    const onLogo = isLogoScreen();
+    const wm = (typeof window.OcWordmarkState === 'object' && window.OcWordmarkState !== null) ? window.OcWordmarkState : null;
+    const hasStickers = getStickerRecords().length > 0;
+    const onWordmark = onLogo && wm && Number(wm.w) > 0 && Number(wm.h) > 0;
+    const dragOn = dragMode && onWordmark;
+    const selectMode = !dragOn && onWordmark && panelOpen && activeSlot === 'logo';
+    if (!hasStickers || !(dragOn || selectMode)) {
+      pad.style.display = 'none';
+      return 'none';
+    }
+    pad.style.display = 'block';
+    pad.style.cursor = 'grab';
+    if (dragOn) {
+      // Full-screen pad: dragging anywhere moves the selected sticker.
+      pad.style.left = '0px';
+      pad.style.top = '0px';
+      pad.style.width = '100vw';
+      pad.style.height = '100vh';
+      return 'drag';
+    }
+    // Selection pad: the union of the wordmark box and every sticker's bounding square, so a
+    // sticker dragged past the logo edge is still grabbable and the composer stays touchable.
+    const lay = stickerLayout();
+    if (!lay) { pad.style.display = 'none'; return 'none'; }
+    let x0 = Number(wm.x) - 8, y0 = Number(wm.y) - 8;
+    let x1 = Number(wm.x) + Number(wm.w) + 8, y1 = Number(wm.y) + Number(wm.h) + 8;
+    for (const it of lay.items) {
+      x0 = Math.min(x0, it.cx - it.half - 8);
+      y0 = Math.min(y0, it.cy - it.half - 8);
+      x1 = Math.max(x1, it.cx + it.half + 8);
+      y1 = Math.max(y1, it.cy + it.half + 8);
+    }
+    x0 = Math.max(0, Math.round(x0));
+    y0 = Math.max(0, Math.round(y0));
+    x1 = Math.min(window.innerWidth, Math.round(x1));
+    y1 = Math.min(window.innerHeight, Math.round(y1));
+    pad.style.left = x0 + 'px';
+    pad.style.top = y0 + 'px';
+    pad.style.width = Math.max(1, x1 - x0) + 'px';
+    pad.style.height = Math.max(1, y1 - y0) + 'px';
+    return 'select';
+  }
+
   function renderLayers() {
     if (!document.body) return;
     const onLogo = isLogoScreen();
-    const logoSt = getSlot('logo');
-    const showDragHint = dragMode && onLogo && !!logoSt.url;
     for (const slot of SLOTS) {
+      if (slot.key === 'logo') continue;
       const el = ensureStickerEl(slot);
       if (!el) continue;
-      const isLogo = slot.key === 'logo';
-      if (isLogo) {
-        // The sticker itself is painted natively by Rust inside the new-session wordmark (never
-        // above popups or the loading screen). While position dragging is on, this element is
-        // only a transparent full-screen hit pad: no sticker image is drawn here, and a drag
-        // anywhere moves the single native sticker through setSlot(x, y).
-        if (!showDragHint) {
-          el.style.display = 'none';
-          continue;
-        }
-        el.style.display = 'block';
-        el.style.left = '0px';
-        el.style.top = '0px';
-        el.style.width = '100vw';
-        el.style.height = '100vh';
-        el.style.opacity = '1';
-        el.style.background = 'transparent';
-        el.style.borderRadius = '0px';
-        el.style.transform = 'none';
-        el.style.outline = 'none';
-        el.style.pointerEvents = 'auto';
-        el.style.cursor = 'grab';
-        continue;
-      }
       // 'wordmark', 'plus' and the composer Send/Stop icons are rendered natively by Rust; no JS
       // overlay image is ever drawn for them.
       if (slot.key === 'plus' || slot.key === 'wordmark' || slot.native) {
@@ -3064,8 +3453,17 @@ window.OcDecor = window.OcDecor || (() => {
       el.style.cursor = dragMode ? 'grab' : 'default';
       el.style.objectFit = 'cover';
     }
+    const padMode = updateStickerPad();
     const hint = ensureDragHint();
-    if (hint) hint.style.display = showDragHint ? 'block' : 'none';
+    if (hint) {
+      const on = padMode !== 'none';
+      hint.style.display = on ? 'block' : 'none';
+      if (on) {
+        hint.textContent = padMode === 'drag'
+          ? '스티커를 탭해 선택 · 화면 아무 곳이나 드래그해 선택한 스티커 이동'
+          : '스티커를 탭해 선택하고 그대로 끌어 이동';
+      }
+    }
   }
 
   function buildPanel() {
@@ -3091,7 +3489,14 @@ window.OcDecor = window.OcDecor || (() => {
     const closeBtn = document.createElement('button');
     closeBtn.textContent = '닫기';
     closeBtn.style.cssText = 'box-sizing:border-box;flex-shrink:0;background:#3f3f46;color:#fff;border:0;border-radius:7px;padding:4px 9px;font-size:11.5px;cursor:pointer;';
-    closeBtn.onclick = () => { dragMode = false; renderLayers(); p.style.display = 'none'; };
+    closeBtn.onclick = () => {
+      panelOpen = false;
+      dragMode = false;
+      bumpStickers();
+      pokeWake();
+      renderLayers();
+      p.style.display = 'none';
+    };
     hdr.append(title, closeBtn);
     p.appendChild(hdr);
 
@@ -3103,29 +3508,17 @@ window.OcDecor = window.OcDecor || (() => {
       b.textContent = TAB_LABELS[sl.key] || '탭 아이콘';
       const on = activeSlot === sl.key;
       b.style.cssText = `box-sizing:border-box;border:1px solid ${on ? '#60a5fa' : 'rgba(255,255,255,0.12)'};background:${on ? '#1d4ed8' : '#27272a'};color:#fff;border-radius:8px;padding:6px 2px;font-size:11px;font-weight:${on ? '700' : '500'};cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`;
-      b.onclick = () => { activeSlot = sl.key; renderPanel(); };
+      b.onclick = () => {
+        activeSlot = sl.key;
+        if (sl.key === 'logo') autoSelectTopSticker();
+        bumpStickers();
+        pokeWake();
+        renderPanel();
+        renderLayers();
+      };
       tabs.appendChild(b);
     }
     p.appendChild(tabs);
-
-    const slotMeta = SLOTS.find(s => s.key === activeSlot) || SLOTS[0];
-    const lbl = document.createElement('div');
-    lbl.textContent = slotMeta.label + ' (PNG · JPG · GIF 지원)';
-    lbl.style.cssText = 'color:#a1a1aa;font-size:11px;margin-bottom:6px;';
-    p.appendChild(lbl);
-
-    const actRow = document.createElement('div');
-    actRow.style.cssText = 'display:flex;gap:6px;margin-bottom:10px;';
-    const pickBtn = document.createElement('button');
-    pickBtn.textContent = cur.url ? '이미지·GIF 변경' : '이미지·GIF 선택';
-    pickBtn.style.cssText = 'box-sizing:border-box;flex:1;min-width:0;background:#2563eb;color:#fff;border:0;border-radius:8px;padding:7px 8px;font-weight:600;font-size:12px;cursor:pointer;';
-    pickBtn.onclick = () => pickImage(activeSlot, renderPanel);
-    const clrBtn = document.createElement('button');
-    clrBtn.textContent = activeSlot === 'wordmark' ? '원본 복원' : '초기화';
-    clrBtn.style.cssText = 'box-sizing:border-box;flex-shrink:0;background:#3f3f46;color:#fff;border:0;border-radius:8px;padding:7px 10px;font-size:12px;cursor:pointer;';
-    clrBtn.onclick = () => { clearSlot(activeSlot); renderPanel(); };
-    actRow.append(pickBtn, clrBtn);
-    p.appendChild(actRow);
 
     function addSlider(name, min, max, step, val, unit, onInput) {
       const wrap = document.createElement('label');
@@ -3147,48 +3540,211 @@ window.OcDecor = window.OcDecor || (() => {
       p.appendChild(wrap);
     }
 
-    if (slotMeta.native) {
-      const info = document.createElement('div');
-      info.textContent = '세션 프롬프트창 오른쪽 버튼에 이 이미지·GIF가 표시됩니다. GIF는 움직이고, 초기화하면 기본 아이콘으로 돌아갑니다.';
-      info.style.cssText = 'color:#a1a1aa;font-size:11px;line-height:1.45;margin-bottom:8px;';
-      p.appendChild(info);
-      if (cur.url && /^data:image\//.test(cur.url)) {
-        const pv = document.createElement('img');
-        pv.src = cur.url;
-        pv.style.cssText = 'display:block;width:72px;height:72px;object-fit:cover;border-radius:12px;margin:0 auto 10px;background:#18181b;border:1px solid rgba(255,255,255,0.12);';
-        p.appendChild(pv);
+    if (activeSlot === 'logo') {
+      // ── Sticker tab: many stickers, thumbnail chips, the sliders always follow the selected
+      // sticker, and tapping a sticker on the logo screen selects / drags it.
+      const recs = ensureStickerStates();
+      const sel = recs.find(r => r.id === selectedStickerId) || null;
+
+      const lbl = document.createElement('div');
+      lbl.textContent = '로고 스티커 — 여러 개 추가 · 탭해 선택 · 드래그/슬라이더로 조절 (PNG · JPG · GIF)'; 
+      lbl.style.cssText = 'color:#a1a1aa;font-size:11px;margin-bottom:6px;line-height:1.4;';
+      p.appendChild(lbl);
+
+      const chipRow = document.createElement('div');
+      chipRow.style.cssText = 'display:flex;gap:8px;overflow-x:auto;padding:4px 6px 8px 2px;margin-bottom:6px;';
+      if (!recs.length) {
+        const empty = document.createElement('div');
+        empty.textContent = '아직 스티커가 없습니다. 아래 “+ 스티커 추가”로 이미지나 GIF를 고르세요.';
+        empty.style.cssText = 'color:#71717a;font-size:11.5px;padding:8px 2px;line-height:1.45;';
+        chipRow.appendChild(empty);
       }
-    } else if (activeSlot === 'wordmark') {
-      const info = document.createElement('div');
-      info.textContent = '새 세션 화면의 openCode 로고 자리에 이 이미지·GIF가 대신 표시됩니다. 비율은 유지되고 GIF는 움직이며, 원본 복원을 누르면 기본 openCode 로고로 돌아갑니다.';
-      info.style.cssText = 'color:#a1a1aa;font-size:11px;line-height:1.45;margin-bottom:8px;';
-      p.appendChild(info);
-      if (cur.url && /^data:image\//.test(cur.url)) {
-        const pv = document.createElement('img');
-        pv.src = cur.url;
-        pv.style.cssText = 'display:block;max-width:100%;max-height:84px;object-fit:contain;border-radius:10px;margin:0 auto 10px;background:#18181b;border:1px solid rgba(255,255,255,0.12);padding:6px;box-sizing:border-box;';
-        p.appendChild(pv);
+      for (const rec of recs) {
+        const on = rec.id === selectedStickerId;
+        const chip = document.createElement('div');
+        chip.setAttribute('role', 'button');
+        chip.style.cssText = `position:relative;flex:0 0 auto;width:50px;height:50px;border-radius:10px;background:#0f0f12;border:2px solid ${on ? '#60a5fa' : 'rgba(255,255,255,0.16)'};box-shadow:${on ? '0 0 0 2px rgba(96,165,250,0.35)' : 'none'};cursor:pointer;`;
+        const img = document.createElement('img');
+        img.src = rec.url;
+        img.draggable = false;
+        img.alt = 'sticker';
+        img.style.cssText = 'display:block;width:100%;height:100%;object-fit:contain;border-radius:8px;pointer-events:none;';
+        chip.appendChild(img);
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.textContent = '×';
+        del.title = '이 스티커 삭제';
+        del.style.cssText = 'position:absolute;right:-7px;top:-7px;width:21px;height:21px;line-height:18px;padding:0;border:1px solid rgba(255,255,255,0.4);border-radius:999px;background:#3f3f46;color:#fff;font:700 13px/1 sans-serif;cursor:pointer;text-align:center;';
+        del.onclick = (e) => { e.stopPropagation(); deleteSticker(rec.id); renderPanel(); };
+        chip.appendChild(del);
+        chip.onclick = () => { selectSticker(rec.id); renderPanel(); };
+        chipRow.appendChild(chip);
       }
-      addSlider('크기 (%)', 20, 300, 1, Math.round(Number(cur.size) || 100), '%', (v) => setSlot(activeSlot, { size: v }));
-      addSlider('높이 (%)', 20, 300, 1, Math.round(Number(cur.height) || 100), '%', (v) => setSlot(activeSlot, { height: v }));
-      addSlider('투명도', 10, 100, 5, Math.round((Number(cur.alpha) || 1) * 100), '%', (v) => setSlot(activeSlot, { alpha: v / 100 }));
+      p.appendChild(chipRow);
+
+      const addRow = document.createElement('div');
+      addRow.style.cssText = 'display:flex;gap:6px;margin-bottom:8px;';
+      const addBtn = document.createElement('button');
+      addBtn.type = 'button';
+      addBtn.textContent = '+ 스티커 추가 (여러 장 선택 가능)';
+      addBtn.style.cssText = 'box-sizing:border-box;flex:1;min-width:0;background:#2563eb;color:#fff;border:0;border-radius:8px;padding:8px 8px;font-weight:700;font-size:12px;cursor:pointer;';
+      addBtn.onclick = () => pickStickers();
+      addRow.appendChild(addBtn);
+      if (recs.length) {
+        const clrAll = document.createElement('button');
+        clrAll.type = 'button';
+        clrAll.textContent = '전체 삭제';
+        clrAll.style.cssText = 'box-sizing:border-box;flex-shrink:0;background:#3f3f46;color:#fff;border:0;border-radius:8px;padding:8px 9px;font-size:11.5px;cursor:pointer;';
+        clrAll.onclick = () => { clearAllStickers(); renderPanel(); };
+        addRow.appendChild(clrAll);
+      }
+      p.appendChild(addRow);
+
+      if (recs.length && !sel) {
+        const hint = document.createElement('div');
+        hint.textContent = '위 썸네일이나 로고 화면의 스티커를 탭하면 선택되어 파란 테두리로 표시되고, 아래 슬라이더로 조절할 수 있습니다.';
+        hint.style.cssText = 'color:#71717a;font-size:11px;line-height:1.45;margin-bottom:8px;';
+        p.appendChild(hint);
+      }
+      if (sel) {
+        const mkBtn = (label, fn, disabled) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.textContent = label;
+          b.disabled = !!disabled;
+          b.style.cssText = `box-sizing:border-box;flex:1;min-width:0;background:#27272a;color:${disabled ? '#71717a' : '#e4e4e7'};border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:6px 2px;font-size:11px;cursor:${disabled ? 'default' : 'pointer'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`;
+          b.onclick = fn;
+          return b;
+        };
+        const selIdx = recs.findIndex(r => r.id === sel.id);
+        const layRow = document.createElement('div');
+        layRow.style.cssText = 'display:flex;gap:6px;margin-bottom:8px;';
+        layRow.append(
+          mkBtn('◀ 뒤로 보내기', () => { moveSticker(sel.id, -1); renderPanel(); }, selIdx <= 0),
+          mkBtn(`앞으로 가져오기 ▶ (${selIdx + 1}/${recs.length})`, () => { moveSticker(sel.id, 1); renderPanel(); }, selIdx >= recs.length - 1),
+        );
+        p.appendChild(layRow);
+
+        const dragBtn = document.createElement('button');
+        dragBtn.type = 'button';
+        dragBtn.textContent = dragMode ? '드래그 모드 ON — 화면 아무 곳이나 드래그해 선택 스티커 이동' : '드래그 모드 켜기 (화면 아무 곳이나 끌어 이동)';
+        dragBtn.style.cssText = `box-sizing:border-box;width:100%;margin-bottom:8px;border:1px solid ${dragMode ? '#60a5fa' : 'rgba(255,255,255,0.14)'};background:${dragMode ? 'rgba(59,130,246,0.22)' : '#27272a'};color:#fff;border-radius:8px;padding:7px 6px;font-weight:600;font-size:11.5px;cursor:pointer;line-height:1.35;`;
+        dragBtn.onclick = () => { dragMode = !dragMode; bumpStickers(); pokeWake(); renderLayers(); renderPanel(); };
+        p.appendChild(dragBtn);
+
+        const tip = document.createElement('div');
+        tip.textContent = '로고 화면에서 스티커를 탭하면 선택되어 파란 테두리로 표시되고, 그대로 끌면 바로 이동합니다. 아래 슬라이더는 선택한 스티커에 적용됩니다.';
+        tip.style.cssText = 'color:#a1a1aa;font-size:11px;line-height:1.45;margin-bottom:8px;';
+        p.appendChild(tip);
+
+        addSlider('크기', 14, 220, 1, Math.round(Number(sel.size) || 56), 'px', (v) => updateSticker(sel.id, { size: v }));
+        addSlider('가로 위치 (X)', 0, 100, 0.5, Number(sel.x), '%', (v) => updateSticker(sel.id, { x: v }));
+        addSlider('세로 위치 (Y)', 0, 100, 0.5, Number(sel.y), '%', (v) => updateSticker(sel.id, { y: v }));
+        addSlider('회전', -45, 45, 1, Number(sel.rot) || 0, '°', (v) => updateSticker(sel.id, { rot: v }));
+        addSlider('투명도', 10, 100, 5, Math.round((Number(sel.alpha) || 1) * 100), '%', (v) => updateSticker(sel.id, { alpha: v / 100 }));
+        addSlider('모서리 둥글기', 0, 60, 1, Number(sel.radius) || 0, 'px', (v) => updateSticker(sel.id, { radius: v }));
+      }
     } else {
-      const dragBtn = document.createElement('button');
-      dragBtn.textContent = dragMode ? '위치 드래그 ON (손가락으로 이동 중)' : '위치 직접 드래그 켜기';
-      dragBtn.style.cssText = `box-sizing:border-box;width:100%;margin-bottom:10px;border:1px solid ${dragMode ? '#60a5fa' : 'rgba(255,255,255,0.14)'};background:${dragMode ? 'rgba(59,130,246,0.22)' : '#27272a'};color:#fff;border-radius:8px;padding:7px;font-weight:600;font-size:12px;cursor:pointer;`;
-      dragBtn.onclick = () => { dragMode = !dragMode; renderLayers(); renderPanel(); };
-      p.appendChild(dragBtn);
+      const slotMeta = SLOTS.find(s => s.key === activeSlot) || SLOTS[0];
+      const lbl = document.createElement('div');
+      lbl.textContent = slotMeta.label + ' (PNG · JPG · GIF 지원)';
+      lbl.style.cssText = 'color:#a1a1aa;font-size:11px;margin-bottom:6px;';
+      p.appendChild(lbl);
 
-      addSlider('크기', 14, 220, 1, cur.size, 'px', (v) => setSlot(activeSlot, { size: v }));
-      addSlider('가로 위치 (X)', 0, 100, 0.5, cur.x, '%', (v) => setSlot(activeSlot, { x: v }));
-      addSlider('세로 위치 (Y)', 0, 100, 0.5, cur.y, '%', (v) => setSlot(activeSlot, { y: v }));
-      addSlider('회전', -45, 45, 1, cur.rot, '°', (v) => setSlot(activeSlot, { rot: v }));
-      addSlider('투명도', 10, 100, 5, Math.round(cur.alpha * 100), '%', (v) => setSlot(activeSlot, { alpha: v / 100 }));
-      addSlider('모서리 둥글기', 0, 60, 1, cur.radius, 'px', (v) => setSlot(activeSlot, { radius: v }));
+      const actRow = document.createElement('div');
+      actRow.style.cssText = 'display:flex;gap:6px;margin-bottom:10px;';
+      const pickBtn = document.createElement('button');
+      pickBtn.textContent = cur.url ? '이미지·GIF 변경' : '이미지·GIF 선택';
+      pickBtn.style.cssText = 'box-sizing:border-box;flex:1;min-width:0;background:#2563eb;color:#fff;border:0;border-radius:8px;padding:7px 8px;font-weight:600;font-size:12px;cursor:pointer;';
+      pickBtn.onclick = () => pickImage(activeSlot, renderPanel);
+      const clrBtn = document.createElement('button');
+      clrBtn.textContent = activeSlot === 'wordmark' ? '원본 복원' : '초기화';
+      clrBtn.style.cssText = 'box-sizing:border-box;flex-shrink:0;background:#3f3f46;color:#fff;border:0;border-radius:8px;padding:7px 10px;font-size:12px;cursor:pointer;';
+      clrBtn.onclick = () => { clearSlot(activeSlot); renderPanel(); };
+      actRow.append(pickBtn, clrBtn);
+      p.appendChild(actRow);
 
-      // The logo sticker is only ever drawn on the new-session wordmark, so that checkbox is
-      // meaningless for it and hidden there.
-      if (activeSlot !== 'logo') {
+      if (slotMeta.native) {
+        const info = document.createElement('div');
+        info.textContent = '세션 프롬프트창 오른쪽 버튼에 이 이미지·GIF가 표시됩니다. GIF는 움직이고, 초기화하면 기본 아이콘으로 돌아갑니다.';
+        info.style.cssText = 'color:#a1a1aa;font-size:11px;line-height:1.45;margin-bottom:8px;';
+        p.appendChild(info);
+        if (cur.url && /^data:image\//.test(cur.url)) {
+          const pv = document.createElement('img');
+          pv.src = cur.url;
+          pv.style.cssText = 'display:block;width:72px;height:72px;object-fit:cover;border-radius:12px;margin:0 auto 10px;background:#18181b;border:1px solid rgba(255,255,255,0.12);';
+          p.appendChild(pv);
+        }
+      } else if (activeSlot === 'wordmark') {
+        const info = document.createElement('div');
+        info.textContent = '새 세션 화면의 openCode 로고 자리에 이 이미지·GIF가 대신 표시됩니다. 맞춤 모드로 로고 길이만큼 꽉 채우거나(채우기), 늘리거나(늘이기), 원본 크기로 중앙에 둘 수 있고 GIF는 움직입니다. 원본 복원을 누르면 기본 openCode 로고로 돌아갑니다.';
+        info.style.cssText = 'color:#a1a1aa;font-size:11px;line-height:1.45;margin-bottom:8px;';
+        p.appendChild(info);
+        if (cur.url && /^data:image\//.test(cur.url)) {
+          const pv = document.createElement('img');
+          pv.src = cur.url;
+          pv.style.cssText = 'display:block;max-width:100%;max-height:84px;object-fit:contain;border-radius:10px;margin:0 auto 10px;background:#18181b;border:1px solid rgba(255,255,255,0.12);padding:6px;box-sizing:border-box;';
+          p.appendChild(pv);
+        }
+
+        const curFit = FIT_MODES.includes(cur.fit) ? cur.fit : 'contain';
+        const FIT_LABELS = { contain: '맞춤', cover: '채우기', fill: '늘이기', center: '원본', width: '가로 꽉', height: '세로 꽉' };
+        const fitLbl = document.createElement('div');
+        fitLbl.textContent = '맞춤 모드 — 현재: ' + (FIT_LABELS[curFit] || '맞춤');
+        fitLbl.style.cssText = 'font-size:11.5px;color:#d4d4d8;margin:0 0 4px;';
+        p.appendChild(fitLbl);
+        const fitRow = document.createElement('div');
+        fitRow.style.cssText = 'display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin-bottom:6px;';
+        for (const key of ['contain', 'cover', 'fill', 'center']) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.textContent = FIT_LABELS[key];
+          const on = curFit === key;
+          b.style.cssText = `box-sizing:border-box;border:1px solid ${on ? '#60a5fa' : 'rgba(255,255,255,0.12)'};background:${on ? '#1d4ed8' : '#27272a'};color:#fff;border-radius:8px;padding:7px 2px;font-size:11.5px;font-weight:${on ? '700' : '500'};cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`;
+          b.onclick = () => { setSlot('wordmark', { fit: key }); renderPanel(); };
+          fitRow.appendChild(b);
+        }
+        p.appendChild(fitRow);
+
+        const quickLbl = document.createElement('div');
+        quickLbl.textContent = '빠른 정렬';
+        quickLbl.style.cssText = 'font-size:11.5px;color:#d4d4d8;margin:6px 0 4px;';
+        p.appendChild(quickLbl);
+        const quickRow = document.createElement('div');
+        quickRow.style.cssText = 'display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;margin-bottom:10px;';
+        const QUICK = [
+          ['중앙', () => setSlot('wordmark', { fit: 'center', size: 100, height: 100 })],
+          ['가로 꽉', () => setSlot('wordmark', { fit: 'width', size: 100 })],
+          ['세로 꽉', () => setSlot('wordmark', { fit: 'height', height: 100 })],
+          ['원본 크기 초기화', () => setSlot('wordmark', { fit: 'contain', size: 100, height: 100 })],
+        ];
+        for (const [label, fn] of QUICK) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.textContent = label;
+          b.style.cssText = 'box-sizing:border-box;background:#27272a;color:#e4e4e7;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:7px 4px;font-size:11.5px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+          b.onclick = () => { fn(); renderPanel(); };
+          quickRow.appendChild(b);
+        }
+        p.appendChild(quickRow);
+
+        addSlider('크기 (%)', 20, 300, 1, Math.round(Number(cur.size) || 100), '%', (v) => setSlot(activeSlot, { size: v }));
+        addSlider('높이 (%)', 20, 300, 1, Math.round(Number(cur.height) || 100), '%', (v) => setSlot(activeSlot, { height: v }));
+        addSlider('투명도', 10, 100, 5, Math.round((Number(cur.alpha) || 1) * 100), '%', (v) => setSlot(activeSlot, { alpha: v / 100 }));
+      } else {
+        const dragBtn = document.createElement('button');
+        dragBtn.textContent = dragMode ? '위치 드래그 ON (손가락으로 이동 중)' : '위치 직접 드래그 켜기';
+        dragBtn.style.cssText = `box-sizing:border-box;width:100%;margin-bottom:10px;border:1px solid ${dragMode ? '#60a5fa' : 'rgba(255,255,255,0.14)'};background:${dragMode ? 'rgba(59,130,246,0.22)' : '#27272a'};color:#fff;border-radius:8px;padding:7px;font-weight:600;font-size:12px;cursor:pointer;`;
+        dragBtn.onclick = () => { dragMode = !dragMode; renderLayers(); renderPanel(); };
+        p.appendChild(dragBtn);
+
+        addSlider('크기', 14, 220, 1, cur.size, 'px', (v) => setSlot(activeSlot, { size: v }));
+        addSlider('가로 위치 (X)', 0, 100, 0.5, cur.x, '%', (v) => setSlot(activeSlot, { x: v }));
+        addSlider('세로 위치 (Y)', 0, 100, 0.5, cur.y, '%', (v) => setSlot(activeSlot, { y: v }));
+        addSlider('회전', -45, 45, 1, cur.rot, '°', (v) => setSlot(activeSlot, { rot: v }));
+        addSlider('투명도', 10, 100, 5, Math.round(cur.alpha * 100), '%', (v) => setSlot(activeSlot, { alpha: v / 100 }));
+        addSlider('모서리 둥글기', 0, 60, 1, cur.radius, 'px', (v) => setSlot(activeSlot, { radius: v }));
+
         const homeLbl = document.createElement('label');
         homeLbl.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:11.5px;color:#d4d4d8;margin:6px 0 10px;cursor:pointer;';
         const homeChk = document.createElement('input');
@@ -3234,10 +3790,18 @@ window.OcDecor = window.OcDecor || (() => {
   function toggle() {
     const p = buildPanel();
     if (p.style.display === 'none' || !p.style.display) {
+      panelOpen = true;
+      if (activeSlot === 'logo') autoSelectTopSticker();
+      bumpStickers();
+      pokeWake();
       renderPanel();
       p.style.display = 'block';
+      renderLayers();
     } else {
+      panelOpen = false;
       dragMode = false;
+      bumpStickers();
+      pokeWake();
       renderLayers();
       p.style.display = 'none';
     }
@@ -3265,8 +3829,8 @@ window.OcDecor = window.OcDecor || (() => {
     refreshPlusRgba();
     setActionUrl('send', getSlot('send').url);
     setActionUrl('stop', getSlot('stop').url);
-    setActionUrl('logo', getSlot('logo').url);
     setActionUrl('wordmark', getSlot('wordmark').url);
+    ensureStickerStates();
     renderLayers();
     hookRoutes();
   }
@@ -3275,18 +3839,21 @@ window.OcDecor = window.OcDecor || (() => {
   else window.addEventListener('DOMContentLoaded', init, { once: true });
 
   return {
-    open: () => { renderPanel(); buildPanel().style.display = 'block'; },
+    open: () => { panelOpen = true; if (activeSlot === 'logo') autoSelectTopSticker(); bumpStickers(); pokeWake(); renderPanel(); buildPanel().style.display = 'block'; renderLayers(); },
     getPlusRgba,
     getActionRgba,
     getActionMeta,
-    getLogoRgba,
-    getLogoMeta,
+    getStickersMeta,
+    getStickerRgba,
+    selectSticker,
     getWordmarkRgba,
     getWordmarkMeta,
     refreshPlusRgba,
     toggle,
     renderLayers,
+    renderPanel,
     pickImage,
+    pickStickers,
     clearSlot,
     isFabVisible,
     setFabVisible,
