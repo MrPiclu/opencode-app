@@ -467,10 +467,51 @@ fn nav<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, width: f32, height
     let groups = opencode_ui::scroller::scroller("settings-nav-groups")
         .build::<H>(p, col().w_full().shrink().min_h(0.0).scroll_fade(rune::ScrollFade::feather(24.0)).scroll_margin(24.0), list);
     nav.child(col().key("settings-nav-room").w_full().max_h(room).child(groups))
+        .child(decor_button::<H>(p))
         .child(patch_notes_button::<H>(p))
 }
 
-const PATCH_NOTES_SUMMARY: &str = "12-31 15:59 · 배경화면 여러 장 추가·꾹 눌러 순서 변경·투명도 슬라이더\n12-31 15:47 · 패치노트에 커밋 시각 기록 추가\n12-31 15:27 · 모양 > Theme and fonts 배경화면 선택/초기화 추가\n12-31 15:02 · 설정 하단 패치노트 토스트 버튼 이동\n12-31 14:12 · 브라우저용 OcApp 타이머 저장 폴백 추가\n12-31 12:13 · 서버 자동 종료 타이머 버튼 및 홈 패치노트 추가";
+const PATCH_NOTES_SUMMARY: &str = "01-01 09:08 · 꾸미기(로고 스티커·+버튼·세션 탭 아이콘) 추가\n12-31 15:59 · 배경화면 여러 장 추가·꾹 눌러 순서 변경·투명도 슬라이더\n12-31 15:47 · 패치노트에 커밋 시각 기록 추가\n12-31 15:27 · 모양 > Theme and fonts 배경화면 선택/초기화 추가\n12-31 15:02 · 설정 하단 패치노트 토스트 버튼 이동\n12-31 14:12 · 브라우저용 OcApp 타이머 저장 폴백 추가\n12-31 12:13 · 서버 자동 종료 타이머 버튼 및 홈 패치노트 추가";
+
+fn oc_decor_open() {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsValue;
+        let win = js_sys::global();
+        if let Ok(obj) = js_sys::Reflect::get(&win, &JsValue::from_str("OcDecor")) {
+            if obj.is_object() {
+                if let Ok(f) = js_sys::Reflect::get(&obj, &JsValue::from_str("open")) {
+                    if let Ok(func) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(f) {
+                        let _ = func.call0(&obj);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn decor_button<H: SettingsHost + 'static>(p: &Pal) -> El {
+    row()
+        .key("settings-decor-btn")
+        .role("button")
+        .label("꾸미기")
+        .w_full()
+        .h(28.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .radius(6.0)
+        .fill(p.layer1)
+        .box_shadow(Pal::ring_in(p.border_muted))
+        .hover(p.layer3)
+        .hover_group()
+        .hover_motion(NAV_FADE, NAV_FADE)
+        .on_press(move |_s: &mut H, tx: &mut Tx| {
+            tx.instant();
+            oc_decor_open();
+        })
+        .child(text("꾸미기").font(TAB).color(p.muted).group_color(p.text).truncate())
+}
 
 fn patch_notes_button<H: SettingsHost + 'static>(p: &Pal) -> El {
     row()
