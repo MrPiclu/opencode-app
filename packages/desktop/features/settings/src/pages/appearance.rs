@@ -445,7 +445,7 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
                 p,
                 "settings-wallpaper",
                 "배경화면",
-                "앱 전체 배경 이미지를 선택하거나 초기화합니다.",
+                "사진·GIF·동영상(MP4/WebM) 배경화면을 고르거나 초기화합니다. 채팅 글자·버블·사진 뒤 레이어에 표시됩니다.",
                 ops.wallpaper_row(p),
             ),
         ),

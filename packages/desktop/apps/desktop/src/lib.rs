@@ -429,6 +429,12 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
     let app = rune::App::new(spec)
         .color_scheme(appearance::launch_color_scheme())
         .cpu_first(appearance::launch_cpu_first());
+    // The page paints a wallpaper (photo, animated GIF or looping video) in a layer behind the
+    // canvas (`OcWallpaper` in `apps/web/boot.js`). A transparent canvas lets that layer show
+    // through the shell's ground fills while a wallpaper is active (`decor.poll` + palette
+    // sync); with none active the opaque `bg_deep` root covers it, so the look is unchanged.
+    #[cfg(target_arch = "wasm32")]
+    let app = app.window_options(rune::WindowOptions::default().transparent(true));
     // Office pages draw their Vello scenes into effect slots, and the new-session Easter egg its
     // pins and lodger; a window without one draws as Rune's default frame does.
     let app = app.compositor(compositor::AppCompositor::default());

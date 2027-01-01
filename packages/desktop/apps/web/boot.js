@@ -26,18 +26,43 @@ window.OcApp = window.OcApp || (() => {
   };
 })();
 
-// OcWallpaper: picks, persists, and renders a subtle non-blocking wallpaper layer over the WebGPU canvas.
+// OcWallpaper v2: picks, persists, and renders a wallpaper layer BEHIND the Rune canvas —
+// still images, animated GIFs, and looping videos (MP4 / WebM).
+// · Blobs live in IndexedDB (`oc-app.wallpaper-blobs.v1`); order, the current pick and opacity
+//   stay in localStorage (`oc-app.wallpapers.v2`), so big GIFs and videos never hit the ~5 MB
+//   localStorage quota (small files fall back to a data URL when IndexedDB is unavailable).
+// · While a wallpaper is shown, `OcWallpaper.isActive()` is true: the Rust shell drops its
+//   opaque ground fills (`decor.poll` + palette sync) and the page layer sits behind the
+//   transparent canvas (`z-index:-1`), so chat bubbles, text and attached photos stay 100%
+//   opaque on top of the wallpaper instead of being washed out by an overlay.
 window.OcWallpaper = window.OcWallpaper || (() => {
-  const K_LIST = 'oc-app.wallpapers.v1';
+  const K_LIST = 'oc-app.wallpapers.v2';
+  const K_LIST_V1 = 'oc-app.wallpapers.v1';
   const K_CUR = 'oc-app.wallpaper.cur';
   const K_ALPHA = 'oc-app.wallpaper.alpha';
+  const DB_NAME = 'oc-app.wallpaper-blobs.v1';
+  const STORE = 'blobs';
   const LAYER_ID = 'oc-wallpaper-layer';
+  const MEDIA_ID = 'oc-wallpaper-media';
   const PANEL_ID = 'oc-wallpaper-panel';
+  const ALPHA_MIN = 5;
+  const ALPHA_MAX = 100;
+  const DEFAULT_ALPHA = 0.18;
+  const MAX_VIDEO_BYTES = 80 * 1024 * 1024;
+  const FALLBACK_DATAURL_BYTES = 1200 * 1024;
+
+  let active = false;
+  let shownKey = '';
+  let applySeq = 0;
+  let migratedV1 = false;
+  let dbPromise = null;
+  const urlCache = new Map();
+  const memBlobs = new Map();
 
   function loadList() {
     try {
       const a = JSON.parse(localStorage.getItem(K_LIST) || '[]');
-      return Array.isArray(a) ? a : [];
+      return Array.isArray(a) ? a.filter(x => x && typeof x.id === 'string') : [];
     } catch { return []; }
   }
   function saveList(list) {
@@ -52,109 +77,333 @@ window.OcWallpaper = window.OcWallpaper || (() => {
   function getAlpha() {
     try {
       const v = Number(localStorage.getItem(K_ALPHA));
-      return Number.isFinite(v) && v >= 0.05 && v <= 0.6 ? v : 0.18;
-    } catch { return 0.18; }
+      return Number.isFinite(v) && v >= ALPHA_MIN / 100 && v <= ALPHA_MAX / 100 ? v : DEFAULT_ALPHA;
+    } catch { return DEFAULT_ALPHA; }
   }
   function setAlpha(v) {
     try { localStorage.setItem(K_ALPHA, String(v)); } catch {}
   }
 
+  // ── Blob store (IndexedDB; in-memory + data URL fallback) ──────────────────────────────────
+  function openDb() {
+    if (dbPromise) return dbPromise;
+    dbPromise = new Promise((resolve) => {
+      try {
+        if (typeof indexedDB === 'undefined') { resolve(null); return; }
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => { try { req.result.createObjectStore(STORE); } catch {} };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+        req.onblocked = () => resolve(null);
+      } catch { resolve(null); }
+    });
+    return dbPromise;
+  }
+  async function putBlob(id, blob) {
+    try {
+      const db = await openDb();
+      if (!db) return false;
+      return await new Promise((resolve) => {
+        try {
+          const tx = db.transaction(STORE, 'readwrite');
+          tx.objectStore(STORE).put(blob, id);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+          tx.onabort = () => resolve(false);
+        } catch { resolve(false); }
+      });
+    } catch { return false; }
+  }
+  async function getBlob(id) {
+    if (memBlobs.has(id)) return memBlobs.get(id);
+    try {
+      const db = await openDb();
+      if (!db) return null;
+      return await new Promise((resolve) => {
+        try {
+          const tx = db.transaction(STORE, 'readonly');
+          const req = tx.objectStore(STORE).get(id);
+          req.onsuccess = () => resolve(req.result || null);
+          req.onerror = () => resolve(null);
+        } catch { resolve(null); }
+      });
+    } catch { return null; }
+  }
+  async function delBlob(id) {
+    memBlobs.delete(id);
+    try {
+      const db = await openDb();
+      if (!db) return;
+      await new Promise((resolve) => {
+        try {
+          const tx = db.transaction(STORE, 'readwrite');
+          tx.objectStore(STORE).delete(id);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+          tx.onabort = () => resolve();
+        } catch { resolve(); }
+      });
+    } catch {}
+  }
+  function urlFor(item) {
+    if (!item) return Promise.resolve(null);
+    if (item.url) return Promise.resolve(item.url);
+    if (!urlCache.has(item.id)) {
+      urlCache.set(item.id, getBlob(item.id).then(blob => (blob ? URL.createObjectURL(blob) : null)).catch(() => null));
+    }
+    return urlCache.get(item.id);
+  }
+  function dropUrl(id) {
+    const p = urlCache.get(id);
+    urlCache.delete(id);
+    if (p) p.then(u => { try { if (u && u.indexOf('blob:') === 0) URL.revokeObjectURL(u); } catch {} }).catch(() => {});
+  }
+
+  // ── Layer (behind the canvas) ──────────────────────────────────────────────────────────────
   function ensureLayer() {
     let el = document.getElementById(LAYER_ID);
     if (!el && document.body) {
       el = document.createElement('div');
       el.id = LAYER_ID;
-      el.style.cssText = 'position:fixed;inset:0;pointer-events:none;background-size:cover;background-position:center;z-index:2147483640;opacity:0.18;transform:translateZ(0);will-change:opacity;';
+      el.setAttribute('aria-hidden', 'true');
+      el.style.cssText = 'position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none;background:var(--bg-deep,#080808);display:none;';
       document.body.appendChild(el);
     }
     return el;
   }
 
-  function apply() {
-    const el = ensureLayer();
-    if (!el) return;
-    const list = loadList();
-    const curId = getCur();
-    const item = list.find(x => x.id === curId);
-    if (item && item.url) {
-      el.style.backgroundImage = 'url("' + item.url + '")';
-      el.style.opacity = String(getAlpha());
-      el.style.display = 'block';
-    } else {
-      el.style.backgroundImage = 'none';
-      el.style.display = 'none';
+  function setActive(on) {
+    on = !!on;
+    if (active === on) return;
+    active = on;
+    try {
+      const html = document.documentElement, body = document.body;
+      if (on) {
+        if (html) html.style.background = 'transparent';
+        if (body) body.style.background = 'transparent';
+      } else {
+        if (html) html.style.background = '';
+        if (body) body.style.background = '';
+        const layer = document.getElementById(LAYER_ID);
+        if (layer) layer.style.display = 'none';
+      }
+    } catch {}
+    // Rebuild the Rust view so it drops (or restores) its opaque ground fills.
+    try { if (typeof window.OcWake === 'function') window.OcWake(); } catch {}
+  }
+
+  function clearMedia() {
+    shownKey = '';
+    const layer = document.getElementById(LAYER_ID);
+    if (!layer) return;
+    const old = layer.querySelector('#' + MEDIA_ID);
+    if (old) {
+      try { if (old.tagName === 'VIDEO') old.pause(); } catch {}
+      try { old.removeAttribute('src'); if (typeof old.load === 'function') old.load(); } catch {}
+      old.remove();
     }
   }
 
-  function resizeFile(file) {
+  function renderItem(item, url) {
+    const kind = item.kind === 'gif' ? 'gif' : item.kind === 'video' ? 'video' : 'image';
+    const layer = ensureLayer();
+    if (!layer || !url) { clearMedia(); setActive(false); return; }
+    const key = item.id + '|' + kind + '|' + url.slice(0, 64);
+    if (shownKey !== key) {
+      clearMedia();
+      let media;
+      if (kind === 'video') {
+        media = document.createElement('video');
+        media.muted = true;
+        media.defaultMuted = true;
+        media.loop = true;
+        media.autoplay = true;
+        media.playsInline = true;
+        media.setAttribute('muted', '');
+        media.setAttribute('playsinline', '');
+        media.setAttribute('webkit-playsinline', '');
+        media.setAttribute('loop', '');
+        media.setAttribute('autoplay', '');
+        media.preload = 'auto';
+        media.disablePictureInPicture = true;
+        media.addEventListener('canplay', () => {
+          if (!document.hidden) { try { const p = media.play(); if (p && p.catch) p.catch(() => {}); } catch {} }
+        });
+      } else {
+        media = document.createElement('img');
+        media.alt = '';
+        media.draggable = false;
+        media.decoding = 'async';
+      }
+      media.id = MEDIA_ID;
+      media.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center;display:block;pointer-events:none;user-select:none;-webkit-user-drag:none;opacity:' + String(getAlpha()) + ';';
+      try { media.src = url; } catch {}
+      layer.appendChild(media);
+      if (kind === 'video') { try { const p = media.play(); if (p && p.catch) p.catch(() => {}); } catch {} }
+      shownKey = key;
+    } else {
+      const media = document.getElementById(MEDIA_ID);
+      if (media) media.style.opacity = String(getAlpha());
+    }
+    layer.style.display = 'block';
+    setActive(true);
+  }
+
+  function applyAlpha() {
+    const media = document.getElementById(MEDIA_ID);
+    if (media) media.style.opacity = String(getAlpha());
+  }
+
+  async function apply() {
+    const seq = ++applySeq;
+    const list = loadList();
+    const curId = getCur();
+    const item = list.find(x => x.id === curId);
+    if (!item) { clearMedia(); setActive(false); return; }
+    const url = await urlFor(item);
+    if (seq !== applySeq) return;
+    if (!url) { clearMedia(); setActive(false); return; }
+    renderItem(item, url);
+  }
+
+  // ── v1 (localStorage data URLs) → v2 (IndexedDB blobs) migration ───────────────────────────
+  async function migrateV1() {
+    if (migratedV1) return;
+    migratedV1 = true;
+    let old = [];
+    try { old = JSON.parse(localStorage.getItem(K_LIST_V1) || '[]'); } catch {}
+    if (!Array.isArray(old) || !old.length) return;
+    const list = loadList();
+    const have = new Set(list.map(x => x.id));
+    let moved = 0;
+    for (const o of old) {
+      if (!o || typeof o.id !== 'string' || typeof o.url !== 'string' || have.has(o.id)) continue;
+      try {
+        const blob = await (await fetch(o.url)).blob();
+        const ok = await putBlob(o.id, blob);
+        if (!ok) break;
+        const kind = (/^data:image\/gif/i.test(o.url) || blob.type === 'image/gif') ? 'gif' : 'image';
+        list.push({ id: o.id, kind, mime: blob.type || 'image/jpeg', name: '이전 배경화면', size: blob.size || 0 });
+        have.add(o.id);
+        moved += 1;
+      } catch {}
+    }
+    if (moved > 0) {
+      saveList(list);
+      if (old.every(o => o && have.has(o.id))) { try { localStorage.removeItem(K_LIST_V1); } catch {} }
+      await apply();
+    }
+  }
+
+  // ── Adding files ───────────────────────────────────────────────────────────────────────────
+  function resizeImage(file) {
     return new Promise((resolve) => {
       const reader = new FileReader();
       reader.onload = () => {
         const img = new Image();
         img.onload = () => {
-          const max = 1280;
-          let w = img.naturalWidth || img.width;
-          let h = img.naturalHeight || img.height;
-          if (w > max || h > max) {
-            const s = max / Math.max(w, h);
-            w = Math.round(w * s);
-            h = Math.round(h * s);
-          }
-          const c = document.createElement('canvas');
-          c.width = w;
-          c.height = h;
-          const ctx = c.getContext('2d');
-          ctx.drawImage(img, 0, 0, w, h);
-          try { resolve(c.toDataURL('image/jpeg', 0.82)); }
-          catch { resolve(String(reader.result || '')); }
+          try {
+            const max = 1280;
+            let w = img.naturalWidth || img.width || max;
+            let h = img.naturalHeight || img.height || max;
+            if (w > max || h > max) {
+              const s = max / Math.max(w, h);
+              w = Math.round(w * s);
+              h = Math.round(h * s);
+            }
+            const c = document.createElement('canvas');
+            c.width = Math.max(1, w);
+            c.height = Math.max(1, h);
+            const ctx = c.getContext('2d');
+            ctx.drawImage(img, 0, 0, c.width, c.height);
+            c.toBlob((b) => resolve(b || file), 'image/jpeg', 0.86);
+          } catch { resolve(file); }
         };
-        img.onerror = () => resolve(String(reader.result || ''));
+        img.onerror = () => resolve(file);
         img.src = String(reader.result || '');
       };
+      reader.onerror = () => resolve(file);
       reader.readAsDataURL(file);
     });
   }
 
-  function openFilePicker(onDone) {
+  function blobToDataUrl(blob) {
+    return new Promise((resolve) => {
+      try {
+        const r = new FileReader();
+        r.onload = () => resolve(typeof r.result === 'string' ? r.result : '');
+        r.onerror = () => resolve('');
+        r.readAsDataURL(blob);
+      } catch { resolve(''); }
+    });
+  }
+
+  function pickFiles(onDone) {
     const inp = document.createElement('input');
     inp.type = 'file';
-    inp.accept = 'image/*';
+    inp.accept = 'image/*,video/mp4,video/webm';
     inp.multiple = true;
+    inp.style.display = 'none';
     inp.onchange = async () => {
       const files = Array.from(inp.files || []);
+      try { inp.remove(); } catch {}
       if (!files.length) return;
       const list = loadList();
       let lastId = '';
+      let notice = '';
       for (const f of files) {
-        const url = await resizeFile(f);
-        if (!url) continue;
+        const type = (f.type || '').toLowerCase();
+        const name = f.name || '';
+        const isGif = type === 'image/gif' || /\.gif$/i.test(name);
+        const isVideo = type.indexOf('video/') === 0 || /\.(mp4|webm|m4v|mov)$/i.test(name);
+        const isImage = type.indexOf('image/') === 0 || /\.(png|jpe?g|webp|bmp|avif)$/i.test(name);
+        let kind = '', blob = null;
+        if (isGif) { kind = 'gif'; blob = f; }
+        else if (isVideo) {
+          if (f.size > MAX_VIDEO_BYTES) { notice = '동영상은 80MB 이하만 넣을 수 있어요.'; continue; }
+          kind = 'video'; blob = f;
+        } else if (isImage) { kind = 'image'; blob = await resizeImage(f); }
+        if (!blob) { notice = '지원하지 않는 파일 형식이 있어요.'; continue; }
         const id = 'wp_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
-        list.push({ id, url });
+        const stored = await putBlob(id, blob);
+        const meta = { id, kind, mime: blob.type || type || '', name: name.slice(0, 80), size: blob.size || 0 };
+        if (!stored) {
+          memBlobs.set(id, blob);
+          if (blob.size <= FALLBACK_DATAURL_BYTES) {
+            const dataUrl = await blobToDataUrl(blob);
+            if (dataUrl) meta.url = dataUrl;
+          } else {
+            notice = '저장소를 쓸 수 없어 이 파일은 이번에만 유지돼요.';
+          }
+        }
+        list.push(meta);
         lastId = id;
       }
       saveList(list);
       if (lastId) setCur(lastId);
-      apply();
-      if (onDone) onDone();
+      await apply();
+      if (onDone) onDone(notice);
     };
+    document.body.appendChild(inp);
     inp.click();
   }
 
+  // ── Panel ──────────────────────────────────────────────────────────────────────────────────
   function injectStyle() {
     if (document.getElementById('oc-wp-style')) return;
     const st = document.createElement('style');
     st.id = 'oc-wp-style';
     st.textContent = `
       #${PANEL_ID} {
-        position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
-        z-index: 2147483645; width: min(520px, calc(100vw - 24px));
-        background: rgba(24,24,27,0.88); color: #f4f4f5;
+        position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); box-sizing: border-box;
+        z-index: 2147483645; width: min(560px, calc(100vw - 24px));
+        background: rgba(24,24,27,0.9); color: #f4f4f5;
         backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
         border: 1px solid rgba(255,255,255,0.14); border-radius: 16px;
         padding: 12px 14px; box-shadow: 0 12px 36px rgba(0,0,0,0.35);
         font: 13px/1.35 system-ui, -apple-system, sans-serif;
       }
-      #${PANEL_ID} .oc-wp-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; }
+      #${PANEL_ID} .oc-wp-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; gap:8px; }
       #${PANEL_ID} .oc-wp-title { font-weight:600; font-size:13px; }
       #${PANEL_ID} .oc-wp-btns { display:flex; gap:6px; }
       #${PANEL_ID} button {
@@ -171,7 +420,11 @@ window.OcWallpaper = window.OcWallpaper || (() => {
       }
       #${PANEL_ID} .oc-wp-item.active { border-color:#60a5fa; }
       #${PANEL_ID} .oc-wp-item.dragging { opacity:0.65; transform:scale(1.06); z-index:2; }
-      #${PANEL_ID} .oc-wp-item img { width:100%; height:100%; object-fit:cover; pointer-events:none; display:block; }
+      #${PANEL_ID} .oc-wp-item img, #${PANEL_ID} .oc-wp-item video { width:100%; height:100%; object-fit:cover; pointer-events:none; display:block; background:#27272a; }
+      #${PANEL_ID} .oc-wp-badge {
+        position:absolute; left:3px; bottom:3px; padding:0 5px; border-radius:6px;
+        background:rgba(0,0,0,0.68); color:#fff; font-size:9.5px; line-height:15px; pointer-events:none;
+      }
       #${PANEL_ID} .oc-wp-del {
         position:absolute; top:2px; right:2px; width:18px; height:18px; padding:0;
         border-radius:999px; border:none; background:rgba(0,0,0,0.68); color:#fff;
@@ -182,11 +435,13 @@ window.OcWallpaper = window.OcWallpaper || (() => {
         border-top:1px solid rgba(255,255,255,0.1);
       }
       #${PANEL_ID} input[type=range] { flex:1; accent-color:#60a5fa; }
+      #${PANEL_ID} .oc-wp-note { margin-top:6px; color:#fca5a5; font-size:11.5px; }
+      #${PANEL_ID} .oc-wp-hint { margin-top:6px; color:#a1a1aa; font-size:11px; line-height:1.4; }
     `;
     document.head.appendChild(st);
   }
 
-  function renderPanel() {
+  function renderPanel(notice) {
     injectStyle();
     let panel = document.getElementById(PANEL_ID);
     if (!panel) {
@@ -196,12 +451,12 @@ window.OcWallpaper = window.OcWallpaper || (() => {
     }
     const list = loadList();
     const curId = getCur();
-    const active = list.find(x => x.id === curId);
+    const activeItem = list.find(x => x.id === curId);
     const alphaPct = Math.round(getAlpha() * 100);
 
     panel.innerHTML = `
       <div class="oc-wp-head">
-        <span class="oc-wp-title">배경화면 (${list.length}장 · 꾹 눌러 순서 이동)</span>
+        <span class="oc-wp-title">배경화면 (${list.length}장 · 사진·GIF·동영상)</span>
         <div class="oc-wp-btns">
           <button type="button" data-act="add">+ 추가</button>
           <button type="button" data-act="close">닫기</button>
@@ -210,22 +465,33 @@ window.OcWallpaper = window.OcWallpaper || (() => {
       <div class="oc-wp-shelf" id="oc-wp-shelf">
         ${list.length ? list.map(x => `
           <div class="oc-wp-item ${x.id === curId ? 'active' : ''}" data-id="${x.id}">
-            <img src="${x.url}" alt=""/>
+            ${x.kind === 'video' ? '<video muted playsinline preload="metadata"></video>' : '<img alt=""/>'}
+            ${x.kind === 'video' ? '<span class="oc-wp-badge">동영상</span>' : x.kind === 'gif' ? '<span class="oc-wp-badge">GIF</span>' : ''}
             <button type="button" class="oc-wp-del" data-del="${x.id}">×</button>
           </div>
-        `).join('') : '<div style="opacity:0.65;padding:12px 4px;font-size:12px;">+ 추가 버튼을 눌러 사진을 여러 장 넣어 보세요.</div>'}
+        `).join('') : '<div style="opacity:0.65;padding:12px 4px;font-size:12px;">+ 추가 버튼을 눌러 사진·GIF·동영상을 넣어 보세요.</div>'}
       </div>
-      ${active ? `
+      ${activeItem ? `
         <div class="oc-wp-alpha">
-          <span style="white-space:nowrap;">투명도</span>
-          <input type="range" id="oc-wp-range" min="5" max="60" value="${alphaPct}"/>
-          <span id="oc-wp-val" style="min-width:34px;text-align:right;">${alphaPct}%</span>
+          <span style="white-space:nowrap;">배경 진하기</span>
+          <input type="range" id="oc-wp-range" min="${ALPHA_MIN}" max="${ALPHA_MAX}" value="${alphaPct}"/>
+          <span id="oc-wp-val" style="min-width:38px;text-align:right;">${alphaPct}%</span>
         </div>
       ` : ''}
+      ${notice ? `<div class="oc-wp-note">${notice}</div>` : ''}
+      <div class="oc-wp-hint">꾹 눌러 순서 이동 · GIF와 MP4/WebM은 움직이는 배경이 됩니다. 채팅 글자·버블·사진은 배경화면 뒤 레이어 위에서 선명하게 표시됩니다.</div>
     `;
 
-    panel.querySelector('[data-act="add"]').onclick = () => openFilePicker(renderPanel);
+    panel.querySelector('[data-act="add"]').onclick = () => pickFiles(renderPanel);
     panel.querySelector('[data-act="close"]').onclick = () => panel.remove();
+
+    // Thumbnails (object URLs from IndexedDB blobs).
+    panel.querySelectorAll('.oc-wp-item').forEach(el => {
+      const id = el.getAttribute('data-id');
+      const item = list.find(x => x.id === id);
+      const media = el.querySelector('img,video');
+      if (item && media) urlFor(item).then(u => { if (u && panel.contains(el)) media.src = u; });
+    });
 
     const range = panel.querySelector('#oc-wp-range');
     if (range) {
@@ -234,7 +500,7 @@ window.OcWallpaper = window.OcWallpaper || (() => {
         const val = panel.querySelector('#oc-wp-val');
         if (val) val.textContent = pct + '%';
         setAlpha(pct / 100);
-        apply();
+        applyAlpha();
       };
     }
 
@@ -246,6 +512,8 @@ window.OcWallpaper = window.OcWallpaper || (() => {
         const next = loadList().filter(x => x.id !== delId);
         saveList(next);
         if (getCur() === delId) setCur('');
+        delBlob(delId);
+        dropUrl(delId);
         apply();
         renderPanel();
       };
@@ -302,12 +570,24 @@ window.OcWallpaper = window.OcWallpaper || (() => {
     });
   }
 
-  function restore() { apply(); }
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', restore, { once: true });
-  } else {
-    restore();
+  // Pause the video wallpaper while the app is in the background (battery).
+  document.addEventListener('visibilitychange', () => {
+    const media = document.getElementById(MEDIA_ID);
+    if (!media || media.tagName !== 'VIDEO') return;
+    try {
+      if (document.hidden) media.pause();
+      else if (active) { const p = media.play(); if (p && p.catch) p.catch(() => {}); }
+    } catch {}
+  });
+
+  function boot() {
+    ensureLayer();
+    apply();
+    migrateV1();
   }
+  if (document.body) boot();
+  else if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });
+  else boot();
 
   return {
     pick() { renderPanel(); },
@@ -316,6 +596,9 @@ window.OcWallpaper = window.OcWallpaper || (() => {
       apply();
       if (document.getElementById(PANEL_ID)) renderPanel();
     },
+    isActive() { return active; },
+    getAlpha,
+    refresh() { apply(); },
   };
 })();
 

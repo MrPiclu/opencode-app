@@ -148,8 +148,10 @@ pub const DOCK_W: f32 = CONTENT_W + 2.0 * DOCK_SIDE;
 pub const COMPOSER_RADIUS: f32 = 10.0;
 
 /// The composer surface's background fill: `layer1` in dark mode, `bg_base` in light mode.
+/// When a wallpaper sits behind the canvas the palette's `bg_base` is transparent (only the
+/// ground is see-through); the composer keeps a solid `layer1` box so typing stays legible.
 pub fn composer_fill(p: &Pal) -> Color {
-    if p.dark { p.layer1 } else { p.bg_base }
+    if p.dark || p.bg_base.a < 0.5 { p.layer1 } else { p.bg_base }
 }
 
 /// Shared outline quote glyph used by quote buttons and quote cards.

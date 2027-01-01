@@ -58,6 +58,20 @@ pub(crate) fn sync_window_palette(s: &App, cx: &Cx<App>) -> WindowPalette {
     sync_window_palette_inner(s, cx, None)
 }
 
+/// The palette with its ground colors (`bg_deep`, `bg_base`) transparent, for a wallpaper
+/// showing behind the canvas: every fill that paints the app's background disappears, leaving
+/// the page's wallpaper layer visible, while content fills (`layer1`–`layer3`, bubbles, cards,
+/// text, images) are untouched. Returns `base` itself when the ground is already transparent.
+fn wallpaper_ground(base: &std::sync::Arc<Pal>) -> std::sync::Arc<Pal> {
+    if base.bg_deep.a <= 0.0 && base.bg_base.a <= 0.0 {
+        return std::sync::Arc::clone(base);
+    }
+    let mut p = **base;
+    p.bg_deep = p.bg_deep.alpha(0.0);
+    p.bg_base = p.bg_base.alpha(0.0);
+    std::sync::Arc::new(p)
+}
+
 /// Syncs per-window DPI, active theme, system contrast, readability, and this window's latched
 /// `a11y_active` thread-local for `cx` inside isolated `RetainedRegion` builders without reading
 /// `cx.a11y_active()` (which marks `a11y_read` and forces
@@ -93,7 +107,11 @@ fn sync_window_palette_inner(
     opencode_ui::odometer::set_reduced_motion(s.effective_reduced_motion(cx.system_reduced_motion()));
     let _render_tier = opencode_ui::style::enter_render_tier(cx.render_tier());
     let _system_accent = opencode_ui::enter_system_accent(cx.core.system_accent);
-    let resolved = pal(s.dark(cx));
+    let base = pal(s.dark(cx));
+    // A wallpaper showing behind the canvas (`OcWallpaper.isActive()` in `apps/web/boot.js`):
+    // the shell's ground fills go transparent so the page layer behind the transparent canvas
+    // shows through, while bubbles, text, attached photos and cards stay opaque on top of it.
+    let resolved = if super::decor::wallpaper_active() { wallpaper_ground(&base) } else { base };
     let _pal_scope = crate::palette::enter(&resolved);
     WindowPalette { pal: resolved, _render_tier, _system_accent, _pal_scope, prev_a11y_active }
 }
